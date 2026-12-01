@@ -41,7 +41,7 @@ export function TutorChat({ lessonContent, currentSectionId, currentSectionTitle
   const [input, setInput] = useState('')
   const [focused, setFocused] = useState(false)
 
-  const { messages, sendMessage, status } = useChat({
+  const { messages, sendMessage, status, error } = useChat({
     transport: new DefaultChatTransport({
       api: '/api/chat',
       body: { lessonContent, currentSectionId, language },
@@ -83,9 +83,9 @@ export function TutorChat({ lessonContent, currentSectionId, currentSectionTitle
           <p className="text-[13px] font-semibold tracking-[-0.005em]" style={{ color: 'var(--fg)' }}>
             Tutor
           </p>
-          <p className="text-[11px] truncate inline-flex items-center gap-1.5" style={{ color: 'var(--fg-4)' }}>
-            <span className="w-1.5 h-1.5 rounded-full pulse" style={{ background: 'var(--success)' }} />
-            {currentSectionTitle || 'Ready to help'}
+          <p className="text-[11px] flex items-center gap-1.5 min-w-0 max-w-full" style={{ color: 'var(--fg-4)' }}>
+            <span className="w-1.5 h-1.5 rounded-full pulse flex-shrink-0" style={{ background: 'var(--success)' }} />
+            <span className="truncate min-w-0">{currentSectionTitle || 'Ready to help'}</span>
           </p>
         </div>
         {onClose && (
@@ -120,7 +120,7 @@ export function TutorChat({ lessonContent, currentSectionId, currentSectionTitle
                 border: '1px solid var(--border)',
               }}
             >
-              I'm reading this chapter alongside you. Ask anything — about a sentence, a concept, or where this fits in.
+              I am reading this chapter alongside you. Ask anything — about a sentence, a concept, or where this fits in.
             </div>
             <div>
               <p className="text-[10px] font-semibold uppercase tracking-[0.1em] mb-2" style={{ color: 'var(--fg-4)' }}>
@@ -196,6 +196,11 @@ export function TutorChat({ lessonContent, currentSectionId, currentSectionTitle
                 ))}
               </div>
             </div>
+          </div>
+        )}
+        {error && (
+          <div className="rounded-[10px] px-3 py-2 text-[12.5px] leading-[1.6]" style={{ background: 'var(--warning-soft)', color: 'var(--warning)', border: '1px solid var(--warning)' }}>
+            {error.message || 'Tutor failed to respond. Check the selected AI provider in Settings.'}
           </div>
         )}
         <div ref={bottomRef} />

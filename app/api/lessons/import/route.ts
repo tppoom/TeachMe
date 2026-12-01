@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
+import { normalizeLessonContent } from '@/lib/lesson-quality'
 import type { LessonContent } from '@/types/lesson'
 
 export async function POST(req: Request) {
@@ -16,7 +17,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: 'Unrecognized file format' }, { status: 400 })
   }
 
-  const content = file.content as LessonContent
+  const content = normalizeLessonContent(file.content as LessonContent)
   if (!content?.sections || !Array.isArray(content.sections) || content.sections.length === 0) {
     return NextResponse.json({ error: 'Course file has no sections' }, { status: 400 })
   }

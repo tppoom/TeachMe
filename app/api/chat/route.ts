@@ -3,6 +3,11 @@ import { generateChat, buildChatSystem, buildChatUserTurn } from '@/lib/ai/gener
 import { getActiveProvider, streamCompletion } from '@/lib/ai/provider'
 import type { LessonContent } from '@/types/lesson'
 
+type CliTextPart =
+  | { type: 'text-start'; id: string }
+  | { type: 'text-delta'; id: string; delta: string }
+  | { type: 'text-end'; id: string }
+
 export async function POST(req: Request) {
   const { messages, lessonContent, currentSectionId, language } = await req.json() as {
     messages: UIMessage[]
@@ -35,11 +40,12 @@ export async function POST(req: Request) {
 
     const stream = createUIMessageStream({
       execute: async ({ writer }) => {
-        writer.write({ type: 'text-start', id: partId } as any)
+        const write = writer.write as (part: CliTextPart) => void
+        write({ type: 'text-start', id: partId })
         for await (const chunk of streamCompletion({ system, prompt: userTurn, maxOutputTokens: 800 })) {
-          writer.write({ type: 'text-delta', id: partId, delta: chunk } as any)
+          write({ type: 'text-delta', id: partId, delta: chunk })
         }
-        writer.write({ type: 'text-end', id: partId } as any)
+        write({ type: 'text-end', id: partId })
       },
     })
     return createUIMessageStreamResponse({ stream })

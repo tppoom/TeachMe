@@ -19,14 +19,13 @@
  */
 
 import { runCompletion, streamCompletion } from './provider'
+import type { ProviderOptions } from './provider-catalog'
 import {
   extractJson,
-  extractStructured,
   isObject,
   asString,
   asStringArray,
   asEnum,
-  asNumber,
 } from './structured'
 import { sanitizeMermaid } from './sanitize-mermaid'
 import {
@@ -73,7 +72,7 @@ import type {
   LessonSection,
   TeachingFormat,
 } from '@/types/lesson'
-import type { LessonExample, Visual, Subtopic } from '@/types/lesson'
+import type { LessonExample, Visual, Subtopic, LessonQuizQuestion } from '@/types/lesson'
 
 // ─── MODEL INVOCATION HELPERS ────────────────────────────────────────────
 
@@ -83,11 +82,11 @@ async function collectStream(gen: AsyncGenerator<string>): Promise<string> {
   return out
 }
 
-const runComplete = (system: string, prompt: string, maxOutputTokens = 8000) =>
-  runCompletion({ system, prompt, maxOutputTokens })
+const runComplete = (system: string, prompt: string, maxOutputTokens = 8000, providerOptions?: ProviderOptions) =>
+  runCompletion({ system, prompt, maxOutputTokens, providerOptions })
 
-const runStream = (system: string, prompt: string, maxOutputTokens = 16000) =>
-  streamCompletion({ system, prompt, maxOutputTokens })
+const runStream = (system: string, prompt: string, maxOutputTokens = 16000, providerOptions?: ProviderOptions) =>
+  streamCompletion({ system, prompt, maxOutputTokens, providerOptions })
 
 /**
  * Prepended to every post-Intake stage's system prompt so the requested
@@ -284,8 +283,8 @@ function coerceTopicFrame(v: unknown, inputs: CourseInputs): TopicFrame {
   }
 }
 
-export async function runIntake(inputs: CourseInputs): Promise<{ profile: LearnerProfile; frame: TopicFrame }> {
-  const raw = await runComplete(INTAKE_SYSTEM, buildIntakePrompt(inputs), 6000)
+export async function runIntake(inputs: CourseInputs, providerOptions?: ProviderOptions): Promise<{ profile: LearnerProfile; frame: TopicFrame }> {
+  const raw = await runComplete(INTAKE_SYSTEM, buildIntakePrompt(inputs), 6000, providerOptions)
   const parsed = extractJson(raw)
   if (isObject(parsed)) {
     return {
@@ -514,8 +513,8 @@ function summarizeAtlas(nodes: AtlasNode[]): Atlas['summary'] {
   }
 }
 
-export async function runAtlas(inputs: CourseInputs, profile: LearnerProfile, frame: TopicFrame): Promise<Atlas> {
-  const raw = await runComplete(langPreamble(profile) + ATLAS_SYSTEM, buildAtlasPrompt(inputs, profile, frame), 12000)
+export async function runAtlas(inputs: CourseInputs, profile: LearnerProfile, frame: TopicFrame, providerOptions?: ProviderOptions): Promise<Atlas> {
+  const raw = await runComplete(langPreamble(profile) + ATLAS_SYSTEM, buildAtlasPrompt(inputs, profile, frame), 12000, providerOptions)
   const parsed = extractJson(raw)
   let nodes: AtlasNode[] = []
   let prerequisiteGaps: string[] = []
@@ -626,7 +625,7 @@ PLANNING RULES:
      The MINIMUM is 5 chapters. A "course" with 3 chapters is not a course; the experience should feel substantial.
      If you produced fewer chapters than the atlas demands, you split too greedily — re-merge until counts are right.
 
-5. SUBTOPICS PER CHAPTER — 4-6 (minimum 3). Each subtopic should be teachable in 4-8 minutes of reading; never produce a subtopic so thin it could be a single bullet point.
+5. SUBTOPICS PER CHAPTER — 3-5. Each subtopic should be a compact lesson unit: short enough to scan, concrete enough to teach. Do not make 6 long essay-like subtopics when 4 focused ones would be clearer.
 
 6. FORMAT CHOICE per subtopic — 2-5 formats per subtopic, ordered. Format follows substance:
      - Pure-concept subtopic ("what is X?")  → ["mental_model", "analogy", "recap"]
@@ -636,9 +635,11 @@ PLANNING RULES:
 
 7. CODE EXAMPLES — declare per subtopic.
      For PROGRAMMING topics, examples are the spine of the course:
-       - AGGREGATE 12-40+ examples across the syllabus, scaled to scope.
-       - Most syntax-heavy subtopics declare 1-2 examples; key idiom/pattern subtopics declare 2-3.
-       - Each major concept gets at least ONE "realworld" example.
+       - At least 70% of subtopics in a programming course should declare "code_example" unless the chapter is explicitly pure theory.
+       - Examples should be frequent, small, and close to the explanation, like TPSchools, W3Schools, Go by Example, and Learn X in Y Minutes.
+       - Most syntax-heavy subtopics declare 1-2 examples; key idiom/pattern subtopics may declare 2-3.
+       - Each major code concept gets at least ONE example that actually demonstrates the behavior.
+       - Each chapter about a language, framework, API, database, config, tooling, or backend feature gets at least ONE runnable code example.
        - Every debugging chapter gets at least ONE "wrong_way" example.
        - When a subtopic teaches syntax, you MUST include "code_example" in formats AND declare a corresponding codeExamples entry.
      For TECHNICAL (non-programming) topics, examples MUST be empty — use "real_world_scenario" formats and worked numerical examples instead. Do NOT add "code_example" to formats.
@@ -690,7 +691,7 @@ Concretely:
   - The course teaches just as well with prose + structured examples.`
   }
   return `CODE POLICY — ALLOW.
-Code examples are appropriate for this course. Use them where syntax is genuinely the lesson; otherwise prefer prose / scenarios / comparisons. Do not bolt code onto every subtopic.`
+Code examples are appropriate for this course. For programming behavior, syntax, APIs, database operations, config files, framework annotations, and debugging, examples must appear often and stay close to the explanation. For pure concepts, use a short scenario instead of forced code.`
 }
 
 /**
@@ -704,7 +705,7 @@ function intentBrief(profile: LearnerProfile, stage: 'syllabus' | 'author'): str
       `REQUESTED STYLE — SUMMARY.
 The learner wants a CONDENSED course. ${stage === 'syllabus'
         ? 'Cut chapter count to roughly HALF of the normal range. Each chapter has 3-4 (not 4-6) subtopics. Drop "optional" atlas nodes and most "advanced" ones. Skip a debugging chapter and a project chapter unless the materials themselves include one.'
-        : 'Keep subtopic prose TIGHT — get to the point. Drop second examples when one suffices. Prefer "definition" and "recap" over long "mental_model" walks.'}`,
+        : 'Keep the course condensed by reducing scope, not by hollowing out chapters. Do not create summary-only pages. Each remaining subtopic still needs mechanism, example, and failure mode.'}`,
     expanded_explanation:
       `REQUESTED STYLE — EXPANDED EXPLANATION.
 The learner wants MORE than what they brought. ${stage === 'syllabus'
@@ -734,7 +735,7 @@ The learner wants a lookup-friendly artifact. ${stage === 'syllabus'
       `REQUESTED STYLE — STRUCTURED COURSE (the default).
 Build a complete, narrative course front-to-back. ${stage === 'syllabus'
         ? 'Use the standard chapter-count range. Mix concept / skill / debugging / project chapters as the atlas warrants.'
-        : 'Balance theory and practice. Use the full format catalogue as each subtopic warrants.'}`,
+        : 'Balance theory and practice. Teach like a real tutorial: essential explanation first, examples where they help, mechanisms and mistakes included.'}`,
   }
 
   const materialsLines: Record<MaterialsTreatment, string> = {
@@ -754,9 +755,9 @@ No materials. Build the course from the topic alone.`,
 
   const depthLines: Record<DepthPreference, string> = {
     shallow_overview:
-      `DEPTH — SHALLOW OVERVIEW. Each subtopic is shorter; 2-3 formats max; fewer examples. The course can be read in ~15 minutes.`,
+      `DEPTH — SHALLOW OVERVIEW. Reduce scope and chapter count, but do not output title-only or summary-only sections. Each subtopic still needs enough explanation to apply the idea.`,
     deep_dive:
-      `DEPTH — DEEP DIVE. Each subtopic earns its full treatment: multiple formats, multiple examples, common mistakes spelled out, exercises that demand application not recall.`,
+      `DEPTH — DEEP DIVE. Cover all required ideas with deeper mechanisms, edge cases, examples, and failure modes. Prefer more worked examples over filler paragraphs.`,
     standard:
       `DEPTH — STANDARD. Default depth — apply the depth floor and formatting rules as written.`,
   }
@@ -771,7 +772,7 @@ No materials. Build the course from the topic alone.`,
 function modeBriefForSyllabus(profile: LearnerProfile): string {
   switch (profile.inputMode) {
     case 'topic_only':
-      return `INPUT MODE — TOPIC ONLY. Build the FULL course experience: prerequisite chapter(s) if needed, foundations, core concepts, idioms, debugging, applied/project work. Aim toward the upper end of the chapter-count range. Do not skimp; the learner expects a complete course.`
+      return `INPUT MODE — TOPIC ONLY. Build the FULL course experience: prerequisites, foundations, core concepts, idioms, debugging, and applied work. Split material into teachable units, but each unit must still contain real teaching substance.`
     case 'topic_with_goal':
       return `INPUT MODE — TOPIC + GOAL. The learner's goal: "${profile.goal}".
 Chapters should be ORDERED so the goal is reachable as soon as the prerequisites are in. Drop tangential atlas nodes (mark as optional) rather than padding chapters. The course can be on the lower end of the chapter range if the goal is narrow — but every chapter must drive toward the goal.`
@@ -785,13 +786,34 @@ Chapters should be ORDERED so the goal is reachable as soon as the prerequisites
 function categoryBriefForSyllabus(profile: LearnerProfile): string {
   switch (profile.topicCategory) {
     case 'programming':
-      return `TOPIC CATEGORY — PROGRAMMING. Code examples are the spine. Most syntax-heavy subtopics include "code_example" in formats with at least one declared codeExamples entry. Aim for 12-40+ aggregate code examples across the syllabus. Always include a "debugging" chapter with "wrong_way" examples and a "project" or "skill" chapter near the end.`
+      return `TOPIC CATEGORY — PROGRAMMING.
+Teach like the BEST self-taught developer platforms (W3Schools, Go by Example, Learn X in Y Minutes):
+  - Every syntax subtopic: 1-3 sentence explanation → complete code block → output → bullet observations
+  - Code is the PRIMARY teaching tool. Prose is a companion to code, NOT a replacement
+  - Most subtopics MUST include "code_example" with realistic, complete examples
+  - Include a debugging chapter with "wrong_way" examples
+  - Include a project or skill chapter near the end
+  - NEVER produce a subtopic that teaches code concepts with only text and no code`
     case 'technical':
-      return `TOPIC CATEGORY — TECHNICAL. Use "real_world_scenario", "step_by_step", and "comparison_table" formats heavily. Numerical/worked examples instead of code. Diagrams (visualHint="diagram") for processes and structures.`
+      return `TOPIC CATEGORY — TECHNICAL.
+Teach like the best interactive textbooks:
+  - Every concept: brief definition → worked numerical example or step-by-step derivation → key takeaway bullets
+  - Use "step_by_step" and "comparison_table" formats heavily
+  - Use Mermaid diagrams for processes, pipelines, and state machines
+  - NEVER produce a subtopic with only abstract explanation and no concrete worked example`
     case 'conceptual':
-      return `TOPIC CATEGORY — CONCEPTUAL. Use "mental_model", "analogy", "real_world_scenario", "common_mistakes" heavily. No code, no math-heavy diagrams unless directly warranted.`
+      return `TOPIC CATEGORY — CONCEPTUAL.
+Teach through vivid real-world scenarios, case studies, and concrete analogies:
+  - Every concept: real-world scenario → principle extraction → application guide
+  - Use comparison tables for contrasting approaches or strategies
+  - Use "mental_model" and "analogy" formats heavily
+  - NEVER produce a subtopic with only abstract definitions and no concrete scenario or example`
     case 'mixed':
-      return `TOPIC CATEGORY — MIXED. Pick formats per subtopic based on what the subtopic actually teaches.`
+      return `TOPIC CATEGORY — MIXED.
+Match teaching format to each subtopic's nature:
+  - Code subtopics: explanation → code → output → observations (same as programming)
+  - Theory subtopics: scenario → principle → application (same as conceptual)
+  - NEVER produce any subtopic with only text and no concrete example, code, or scenario`
   }
 }
 
@@ -921,8 +943,9 @@ export async function runSyllabus(
   profile: LearnerProfile,
   frame: TopicFrame,
   atlas: Atlas,
+  providerOptions?: ProviderOptions,
 ): Promise<Syllabus> {
-  const raw = await runComplete(langPreamble(profile) + SYLLABUS_SYSTEM, buildSyllabusPrompt(inputs, profile, frame, atlas), 12000)
+  const raw = await runComplete(langPreamble(profile) + SYLLABUS_SYSTEM, buildSyllabusPrompt(inputs, profile, frame, atlas), 12000, providerOptions)
   const parsed = extractJson(raw)
   if (!isObject(parsed)) {
     return {
@@ -960,6 +983,7 @@ interface AuthorArgs {
   syllabus: Syllabus
   chapter: ChapterPlan
   chapterIndex: number
+  providerOptions?: ProviderOptions
 }
 
 function renderSubtopicContract(st: SubtopicPlan, atlas: Atlas): string {
@@ -1019,21 +1043,47 @@ function buildAuthorSystem(args: AuthorArgs): string {
     switch (args.profile.topicCategory) {
       case 'programming':
         return `CATEGORY EMPHASIS — PROGRAMMING TOPIC.
-Code examples are the primary teaching device. Every syntax-related subtopic MUST include a "code_example" format and a corresponding entry in "examples".
-Each code example MUST be:
-  - Complete (imports, setup, demonstration, output if any)
-  - Realistic (production-style scenarios — HTTP handler, DB query, retry, queue, parsing, etc — NEVER toy "Hello World" or "foo / bar / baz")
-  - Commented (every non-obvious line)
-  - Substantial (10+ lines for "realworld"; 5+ for "basic")
-Default to MORE examples, not fewer. If a subtopic teaches a concept that maps to syntax and you produced no example, you have failed the contract.`
+THIS IS CRITICAL. The content field is the MAIN teaching body. Code MUST appear INLINE in the content field as fenced markdown code blocks.
+
+THE TEACHING PATTERN FOR EVERY CODE CONCEPT:
+  1. Brief explanation (1-3 sentences MAX — state the rule or concept)
+  2. Complete fenced code block (\`\`\`language ... \`\`\`) with inline comments
+  3. Output line showing exact result (▶ Output:)
+  4. Key observations as bullet points (what to notice)
+  5. Repeat for the next concept in this subtopic
+
+NEVER write a subtopic about code with only text and no code block. The code IS the teaching.
+Every syntax-related subtopic MUST have at least one complete fenced code block IN the content field.
+The "examples" array is for ADDITIONAL supplementary examples only (variations, wrong-way, real-world alternate).
+If a subtopic teaches a concept that maps to syntax and you produced no inline code block, you have FAILED the contract.
+
+Each code block MUST be:
+  - Complete (package declaration, imports, main function, the demonstration)
+  - Commented (every non-obvious line has an inline comment)
+  - Followed by the exact output (▶ Output: on its own line)
+  - Realistic where useful (HTTP handler, DB query, retry, queue, parsing, etc)`
       case 'technical':
-        return `CATEGORY EMPHASIS — TECHNICAL (non-programming) TOPIC. Use worked numerical/mechanical examples and step-by-step derivations. ABSOLUTELY NO code blocks or code examples — the subtopic contract will never declare them. If any subtopic has an "examples" entry with a "code" field, leave it empty.`
+        return `CATEGORY EMPHASIS — TECHNICAL (non-programming) TOPIC (e.g. math, networks, system design).
+DO NOT use dry, text-heavy descriptions. Enforce highly scannable, structured learning:
+  - Worked Examples: Enforce worked numerical examples, step-by-step mechanical derivations, or real network packets/headers.
+  - Formatted Formulas & Steps: Display formulas clearly on their own lines. Break down math derivations into a structured step-by-step sequence with brief inline explanations for each step.
+  - Visual Variety: Highly encourage Mermaid diagram visuals for sequential operations (e.g., handshake lifecycles, database transactions, ML pipeline steps).
+  - Prose Restraint: Paragraphs must not exceed 2 consecutive sentences. Use bullet grids and comparison tables for tradeoffs.
+  - ABSOLUTELY NO code blocks or code examples.`
       case 'conceptual':
-        return `CATEGORY EMPHASIS — CONCEPTUAL TOPIC. Use real-world scenarios as your primary teaching device. No code, no math-heavy diagrams unless the concept genuinely demands them.`
+        return `CATEGORY EMPHASIS — CONCEPTUAL TOPIC (e.g. business, humanities, soft skills).
+Avoid abstract theoretical monologues. Make concepts concrete, scannable, and highly engaging:
+  - Real-World Scenarios: Every concept must lead with a vivid, highly concrete real-world scenario or worked case study.
+  - Grid Concept cards: Use short comparison tables, bullet points, or list structures to break down key principles (e.g., pros/cons, strategies, or traits).
+  - Clear Analogies: Provide concrete analogies to familiar systems or concepts.
+  - Action Guides: Include step-by-step numbered procedures of how this conceptual framework is applied in real life.
+  - Scannability: Keep paragraphs to a maximum of 2 sentences. No large blocks of text. Use visual flowcharts (Mermaid) to map relational frameworks.`
       case 'mixed':
-        return `CATEGORY EMPHASIS — MIXED. Match the teaching shape to each individual subtopic.
-Code examples are ONLY appropriate for subtopics that explicitly teach programming syntax or code. All other subtopics (theory, concepts, processes, comparisons) MUST use prose, scenarios, analogies, and structured examples — no code blocks.
-Diagrams (Mermaid) are ONLY appropriate when the subtopic contract's visualHint is "diagram". If visualHint is "none" or "comparison_table", the visuals array MUST be empty.`
+        return `CATEGORY EMPHASIS — MIXED TOPIC.
+Enforce extremely scannable, visually structured layouts by matching the teaching shape to each individual subtopic:
+  - Code examples are ONLY appropriate for subtopics that explicitly teach programming syntax or config files.
+  - All other subtopics (theory, concepts, processes, comparisons) MUST use concise prose (max 2 sentences per paragraph), structured scenarios, analogies, comparison tables, or Mermaid diagrams — no code blocks.
+  - Visual variety is highly encouraged. Break up paragraphs into bullet items or numbered steps.`
     }
   })()
 
@@ -1157,16 +1207,55 @@ OUTPUT — produce ONLY this JSON object, nothing else:
       "id": "[matches the planned subtopic id]",
       "title": "[matches the planned subtopic title]",
       "summary": "1 sentence — what the learner now understands",
-      "content": "The teaching prose, structured under ## headings IN THE ORDER OF THE DECLARED FORMATS.",
+      "content": "INLINE teaching content with code blocks embedded directly. See CONTENT STRUCTURE RULES below.",
       "examples": [{ "title": "...", "body": "...", "code": "...", "language": "..." }],
       "commonMistakes": ["Mistake: ... . Why: ... . Fix: ... ."],
+      "quiz": [
+        {
+          "question": "A multiple-choice question testing the core concept taught in this subtopic. Do NOT use abstract/meta language.",
+          "options": ["Option a text", "Option b text", "Option c text", "Option d text"],
+          "answer": "a | b | c | d",
+          "feedback": {
+            "correct": "✓ Correct! Explain why this option is the correct one.",
+            "wrong": "✗ Not quite. Explain the misconception or wrong assumption."
+          }
+        }
+      ],
       "visuals": []
     }
   ],
   "keyPoints": ["Non-obvious insight a learner might miss even after reading."],
   "summary": "1-2 sentences naming the specific capability the learner now has.",
   "exercise": { "prompt": "...", "hint": "...", "solution": "..." }
-}`
+}
+
+═══════════════════════════════════════════════════
+CONTENT STRUCTURE RULES — THIS IS THE MOST IMPORTANT SECTION:
+The "content" field is the MAIN teaching body. It renders markdown headings, bullets, numbered lists, and tables.
+For programming topics, code MUST be embedded DIRECTLY inside the content field as markdown fenced code blocks:
+
+  \`\`\`go\npackage main\n\nimport \"fmt\"\n\nfunc main() {\n    fmt.Println(\"Hello\")\n}\n\`\`\`
+
+The teaching pattern for EVERY code concept is:
+  1. Brief explanation (1-3 sentences MAX — state the rule or concept)
+  2. Complete code block (fenced with language tag, with inline comments)
+  3. Output block showing exact result (prefix with ▶ Output:)
+  4. Key observations as bullet points (what to notice)
+
+Example of GOOD content for a programming subtopic:
+  ## Declaring Variables\n\nGo has two ways to declare a variable. \`var\` is explicit; \`:=\` is the short form used inside functions.\n\n\`\`\`go\npackage main\n\nimport \"fmt\"\n\nfunc main() {\n    var name string = \"Alice\"  // explicit type\n    age := 30                   // short declaration, type inferred\n    fmt.Println(name, age)\n}\n\`\`\`\n\n▶ Output:\nAlice 30\n\n- \`var\` requires the type OR an initial value for inference\n- \`:=\` can only be used inside functions, not at package level\n- Every declared variable MUST be used — unused variables are a compile error
+
+The "examples" array is for ADDITIONAL standalone examples that supplement the inline code (e.g. a second variation, a wrong-way example, a real-world scenario). The primary teaching code MUST be in content, not only in examples.
+
+For non-programming topics, use the same pattern but with worked examples, scenarios, or step-by-step procedures instead of code blocks.
+
+ABSOLUTE RULES:
+  - For code topics: EVERY subtopic that teaches syntax MUST have at least one complete fenced code block IN content
+  - NO subtopic may have only prose with zero code when the topic is programming
+  - Code blocks must be COMPLETE (imports, main function, the demonstration) — never fragments
+  - Show the output after every code block
+  - Keep explanatory prose SHORT (1-3 sentences per paragraph MAX)
+  - Use bullet points for observations, not paragraphs`
 }
 
 function buildAuthorPrompt(args: AuthorArgs): string {
@@ -1257,6 +1346,34 @@ function sanitizeProse(s: string): string {
   return out.trim()
 }
 
+function coerceQuiz(v: unknown): LessonQuizQuestion[] {
+  if (!Array.isArray(v)) return []
+  return v
+    .map(item => {
+      if (!isObject(item)) return null
+      const question = asString(item.question).trim()
+      const options = Array.isArray(item.options) ? item.options.map(o => asString(o).trim()).filter(Boolean) : []
+      const answer = asString(item.answer).trim().toLowerCase()
+      if (!question || options.length < 2 || !answer) return null
+
+      const q: LessonQuizQuestion = {
+        question,
+        options,
+        answer,
+      }
+
+      if (isObject(item.feedback)) {
+        q.feedback = {
+          correct: asString(item.feedback.correct).trim(),
+          wrong: asString(item.feedback.wrong).trim(),
+        }
+      }
+
+      return q
+    })
+    .filter((q): q is LessonQuizQuestion => q !== null)
+}
+
 function coerceSubtopic(v: unknown, plan: SubtopicPlan): Subtopic {
   if (!isObject(v)) {
     return {
@@ -1268,6 +1385,7 @@ function coerceSubtopic(v: unknown, plan: SubtopicPlan): Subtopic {
       examples: [],
       commonMistakes: [],
       visuals: [],
+      quiz: [],
     }
   }
   return {
@@ -1279,29 +1397,108 @@ function coerceSubtopic(v: unknown, plan: SubtopicPlan): Subtopic {
     examples: Array.isArray(v.examples) ? v.examples.map(coerceExample) : [],
     commonMistakes: asStringArray(v.commonMistakes).map(s => s.trim()).filter(Boolean),
     visuals: coerceVisuals(v.visuals),
+    quiz: coerceQuiz(v.quiz),
   }
+}
+
+const FENCED_CODE_RE = /```[a-zA-Z0-9_+#.-]*\n[\s\S]+?\n```/g
+const OUTPUT_MARKER_RE = /(?:^|\n)\s*(?:▶\s*)?Output\s*:/i
+const FAKE_FALLBACK_RE = /\b(?:This part of .+ is about|matters inside|practical checkpoint|Generation incomplete)\b/i
+
+function countFencedCode(markdown: string | undefined): number {
+  const content = markdown ?? ''
+  return Array.from(content.matchAll(FENCED_CODE_RE)).length
+}
+
+function hasOutputMarker(markdown: string | undefined): boolean {
+  return OUTPUT_MARKER_RE.test(markdown ?? '')
+}
+
+function subtopicRequiresInlineCode(plan: SubtopicPlan): boolean {
+  return plan.formats.includes('code_example') || plan.codeExamples.length > 0
+}
+
+function subtopicHasEnoughTeaching(content: string | undefined, requiresCode: boolean): boolean {
+  const cleaned = sanitizeProse(content ?? '')
+  if (!cleaned || FAKE_FALLBACK_RE.test(cleaned)) return false
+  if (requiresCode && countFencedCode(cleaned) === 0) return false
+
+  const textOnly = cleaned
+    .replace(FENCED_CODE_RE, '')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/[-*•#`|]/g, '')
+    .trim()
+
+  return textOnly.length >= (requiresCode ? 80 : 140)
+}
+
+function codeCountIncludingExamples(subtopic: Subtopic): number {
+  return countFencedCode(subtopic.content) + (subtopic.examples ?? []).filter(ex => !!sanitizeCode(ex.code ?? '')).length
+}
+
+export function validateChapterQuality(chapter: ChapterPlan, section: LessonSection): string[] {
+  const issues: string[] = []
+  const byId = new Map((section.subtopics ?? []).map(st => [st.id, st]))
+
+  chapter.subtopics.forEach((plan, index) => {
+    const subtopic = byId.get(plan.id) ?? section.subtopics?.[index]
+    if (!subtopic) {
+      issues.push(`Subtopic "${plan.title}" is missing`)
+      return
+    }
+
+    const requiresCode = subtopicRequiresInlineCode(plan)
+    if (!subtopicHasEnoughTeaching(subtopic.content, requiresCode)) {
+      issues.push(`Subtopic "${plan.title}" has insufficient teaching content`)
+    }
+
+    if (requiresCode) {
+      const inlineCodeBlocks = countFencedCode(subtopic.content)
+      if (inlineCodeBlocks === 0) {
+        issues.push(`Subtopic "${plan.title}" declared code_example but has no fenced code block in content`)
+      }
+      if (!hasOutputMarker(subtopic.content)) {
+        issues.push(`Subtopic "${plan.title}" has code requirements but no "▶ Output:" block in content`)
+      }
+      const requiredExamples = Math.max(1, plan.codeExamples.length)
+      const totalCodeExamples = codeCountIncludingExamples(subtopic)
+      if (totalCodeExamples < requiredExamples) {
+        issues.push(`Subtopic "${plan.title}" declared ${requiredExamples} code example(s) but produced ${totalCodeExamples}`)
+      }
+    }
+  })
+
+  return issues
 }
 
 function parseChapter(raw: string, chapter: ChapterPlan): LessonSection {
   const parsed = extractJson(raw)
   if (!isObject(parsed)) {
-    // Synthesize a stub from the plan so the pipeline keeps moving.
-    return {
-      id: chapter.id,
-      title: chapter.title,
-      objective: chapter.objective,
-      hook: chapter.hook,
-      subtopics: chapter.subtopics.map(sp => coerceSubtopic(undefined, sp)),
-      exercise: null,
-      keyPoints: [],
-      summary: chapter.summary,
-      visuals: [],
-    }
+    throw new Error(`Author returned invalid chapter JSON for "${chapter.title}"`)
   }
 
   const subtopicsRaw = parsed.subtopics
   const subtopics: Subtopic[] = Array.isArray(subtopicsRaw)
-    ? chapter.subtopics.map((sp, i) => coerceSubtopic(subtopicsRaw[i], sp))
+    ? chapter.subtopics.map((sp, i) => {
+        // 1. Try to find by exact ID match (case-insensitive)
+        let raw = subtopicsRaw.find(
+          r => isObject(r) && asString(r.id).trim().toLowerCase() === sp.id.toLowerCase()
+        )
+        // 2. Try to find by title fuzzy match
+        if (!raw) {
+          const spTitleNorm = sp.title.trim().toLowerCase().replace(/[^a-z0-9]+/g, '')
+          raw = subtopicsRaw.find(r => {
+            if (!isObject(r)) return false
+            const rTitleNorm = asString(r.title).trim().toLowerCase().replace(/[^a-z0-9]+/g, '')
+            return rTitleNorm && (rTitleNorm === spTitleNorm || rTitleNorm.includes(spTitleNorm) || spTitleNorm.includes(rTitleNorm))
+          })
+        }
+        // 3. Fall back to matching index
+        if (!raw && subtopicsRaw[i]) {
+          raw = subtopicsRaw[i]
+        }
+        return coerceSubtopic(raw, sp)
+      })
     : chapter.subtopics.map(sp => coerceSubtopic(undefined, sp))
 
   const exerciseRaw = parsed.exercise
@@ -1326,11 +1523,50 @@ function parseChapter(raw: string, chapter: ChapterPlan): LessonSection {
   }
 }
 
+function truncateForRetry(value: string, max = 8000): string {
+  if (value.length <= max) return value
+  return `${value.slice(0, max)}\n\n...[truncated]`
+}
+
+function buildAuthorRetryPrompt(basePrompt: string, previousRaw: string, failure: string): string {
+  return `${basePrompt}
+
+═══════════════════════════════════════════════════
+QUALITY GATE FAILED — REGENERATE THE FULL CHAPTER
+═══════════════════════════════════════════════════
+The previous answer did not satisfy TeachMe's course-quality contract.
+
+Failure details:
+${failure}
+
+Previous answer:
+${truncateForRetry(previousRaw)}
+
+Regenerate the COMPLETE chapter JSON now. Do not summarize. Do not produce headings with no body.
+For every planned code_example subtopic, put complete fenced code blocks directly in content and follow each with "▶ Output:" plus the exact output.`
+}
+
 export async function runAuthor(args: AuthorArgs): Promise<LessonSection> {
   const system = buildAuthorSystem(args)
   const prompt = buildAuthorPrompt(args)
-  const raw = await collectStream(runStream(system, prompt, 16000))
-  return parseChapter(raw, args.chapter)
+  const raw = await collectStream(runStream(system, prompt, 16000, args.providerOptions))
+
+  try {
+    const section = parseChapter(raw, args.chapter)
+    const issues = validateChapterQuality(args.chapter, section)
+    if (issues.length === 0) return section
+    throw new Error(issues.join('\n'))
+  } catch (error) {
+    const failure = error instanceof Error ? error.message : String(error)
+    const retryPrompt = buildAuthorRetryPrompt(prompt, raw, failure)
+    const retryRaw = await collectStream(runStream(system, retryPrompt, 20000, args.providerOptions))
+    const retrySection = parseChapter(retryRaw, args.chapter)
+    const retryIssues = validateChapterQuality(args.chapter, retrySection)
+    if (retryIssues.length > 0) {
+      throw new Error(`Chapter "${args.chapter.title}" failed quality gate after retry:\n${retryIssues.join('\n')}`)
+    }
+    return retrySection
+  }
 }
 
 // ════════════════════════════════════════════════════════════════════════
@@ -1617,12 +1853,15 @@ You will receive:
 
 REVIEW CRITERIA — for each subtopic:
   A. FORMAT ADHERENCE: every declared format renders under its expected ## heading, in declared order.
-  B. CODE EXAMPLE COUNT: ONE example per declared codeExamples entry, with matching purpose.
-  C. CODE QUALITY: examples are complete, runnable, realistic (not toy "Hello World"), commented.
-  D. DEPTH: each subtopic has ~150-400 words of genuine teaching content. No paragraphs that wave at the concept without explaining the mechanism.
+  B. CODE EXAMPLE COUNT: ONE example per declared codeExamples entry, with matching purpose. For code_example subtopics, the primary code block MUST be inside content, not only in examples.
+  C. CODE QUALITY: examples are complete, runnable, focused on the concept, and right-sized. Reject meaningless foo/bar snippets.
+  D. SUBSTANCE: each subtopic has genuine teaching content. Headings plus a repeated summary sentence is a failure. Code topics should be dense with runnable code, output, and observations instead of word count padding.
   E. COMMON MISTAKES: planned mistakes are addressed in the proper "Mistake: ... Why: ... Fix: ..." form.
-  F. ANTI-PATTERNS: no banned filler, no "In this section we will...", no key points that restate the title.
-  G. VISUALS DISCIPLINE: visualHint="none" → empty visuals array. visualHint="diagram"/"chart" → a Visual object.
+  F. EXAMPLES: examples actually demonstrate the concept. Reject fake examples like "Use [title] as a practical checkpoint..." because they do not teach.
+  G. W3SCHOOLS STYLE: short explanation blocks, examples close to the idea, no essay-length filler, no page that is only summaries.
+  H. ANTI-PATTERNS: no banned filler, no "In this section we will...", no key points that restate the title.
+  I. VISUALS DISCIPLINE: visualHint="none" → empty visuals array. visualHint="diagram"/"chart" → a Visual object.
+  J. HARD PROGRAMMING GATE: any subtopic whose plan includes "code_example" or codeExamples MUST contain at least one fenced code block in content and a "▶ Output:" block after it. If not, return ok=false and fix it.
 
 DECISION:
   - If EVERY subtopic passes ALL checks: return { "ok": true }
@@ -1636,6 +1875,7 @@ interface ReviewArgs {
   syllabus: Syllabus
   chapter: ChapterPlan
   generated: LessonSection
+  providerOptions?: ProviderOptions
 }
 
 function buildReviewPrompt(args: ReviewArgs): string {
@@ -1670,7 +1910,7 @@ If every check passes, output { "ok": true }. Otherwise output { "ok": false, "c
 }
 
 export async function runReview(args: ReviewArgs): Promise<LessonSection | null> {
-  const raw = await runComplete(langPreamble(args.profile) + REVIEW_SYSTEM, buildReviewPrompt(args), 16000)
+  const raw = await runComplete(langPreamble(args.profile) + REVIEW_SYSTEM, buildReviewPrompt(args), 16000, args.providerOptions)
   const parsed = extractJson(raw)
   if (!isObject(parsed)) return null
   if (parsed.ok === true) return null
@@ -1751,6 +1991,17 @@ export function runGlobalVerify(atlas: Atlas, syllabus: Syllabus, sections: Less
     }
   })
 
+  syllabus.chapters.forEach((chapter, i) => {
+    const section = sections[i]
+    if (!section) {
+      corrections.push(`Chapter ${i + 1} ("${chapter.title}") has no generated section`)
+      return
+    }
+    for (const issue of validateChapterQuality(chapter, section)) {
+      corrections.push(`Chapter ${i + 1} ("${chapter.title}") quality gate: ${issue}`)
+    }
+  })
+
   // Reference concepts unmentioned
   const referenceNames = Array.from(new Set(atlas.nodes.flatMap(n => n.fromReference)))
   if (referenceNames.length > 0) {
@@ -1791,17 +2042,17 @@ function chaptersToSnapshots(chapters: ChapterPlan[]): ChapterSnapshot[] {
  * and syllabus that produced it — the caller persists all three and
  * emits a `lessonId` event of its own.
  */
-export async function* generateCourse(inputs: CourseInputs): AsyncGenerator<
+export async function* generateCourse(inputs: CourseInputs, providerOptions?: ProviderOptions): AsyncGenerator<
   | PipelineEvent
   | { type: 'complete'; content: LessonContent; atlas: Atlas; syllabus: Syllabus; profile: LearnerProfile; frame: TopicFrame }
 > {
   // Stage 1 — Intake
   yield { type: 'stage', stage: 'intake', message: 'Understanding what you want to learn…' }
-  const { profile, frame } = await runIntake(inputs)
+  const { profile, frame } = await runIntake(inputs, providerOptions)
 
   // Stage 2 — Atlas
   yield { type: 'stage', stage: 'atlas', message: 'Mapping the knowledge graph…' }
-  const atlas = await runAtlas(inputs, profile, frame)
+  const atlas = await runAtlas(inputs, profile, frame, providerOptions)
   yield { type: 'atlas', summary: atlas.summary }
 
   if (atlas.nodes.length === 0) {
@@ -1811,7 +2062,7 @@ export async function* generateCourse(inputs: CourseInputs): AsyncGenerator<
 
   // Stage 3 — Syllabus
   yield { type: 'stage', stage: 'syllabus', message: 'Designing the curriculum…' }
-  const syllabus = await runSyllabus(inputs, profile, frame, atlas)
+  const syllabus = await runSyllabus(inputs, profile, frame, atlas, providerOptions)
 
   if (syllabus.chapters.length === 0) {
     yield { type: 'error', message: 'Could not produce a syllabus from the atlas. Try a more focused topic.' }
@@ -1833,25 +2084,28 @@ export async function* generateCourse(inputs: CourseInputs): AsyncGenerator<
 
     let section: LessonSection
     try {
-      section = await runAuthor({ inputs, profile, frame, atlas, syllabus, chapter, chapterIndex: i })
+      section = await runAuthor({ inputs, profile, frame, atlas, syllabus, chapter, chapterIndex: i, providerOptions })
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e)
       yield { type: 'chapter', index: i, status: 'failed', error: message }
-      // Insert a stub so total count is preserved; the verify pass will flag it.
-      sections.push({
-        id: chapter.id, title: chapter.title, objective: chapter.objective, hook: chapter.hook,
-        subtopics: chapter.subtopics.map(sp => coerceSubtopic(undefined, sp)),
-        exercise: null, keyPoints: [], summary: chapter.summary, visuals: [],
-      })
-      continue
+      yield { type: 'error', message: `Generation stopped because chapter "${chapter.title}" failed TeachMe's quality gate. ${message}` }
+      return
     }
 
     yield { type: 'chapter', index: i, status: 'reviewing' }
     try {
-      const improved = await runReview({ inputs, profile, syllabus, chapter, generated: section })
+      const improved = await runReview({ inputs, profile, syllabus, chapter, generated: section, providerOptions })
       if (improved) section = improved
     } catch {
       // Review failure is non-fatal — keep the original.
+    }
+
+    const finalIssues = validateChapterQuality(chapter, section)
+    if (finalIssues.length > 0) {
+      const message = finalIssues.join('\n')
+      yield { type: 'chapter', index: i, status: 'failed', error: message }
+      yield { type: 'error', message: `Generation stopped because chapter "${chapter.title}" still failed TeachMe's quality gate after review. ${message}` }
+      return
     }
 
     sections.push(section)

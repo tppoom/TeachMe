@@ -1,14 +1,16 @@
 # TeachMe
 
-Generate complete, structured courses on any topic — with diagrams, runnable code playgrounds, and a context-aware AI tutor — powered by your own AI provider.
+Generate complete, structured courses on any topic — with summary-first chapters, examples, diagrams when useful, and a context-aware AI tutor — powered by your own AI provider.
 
 ## Features
 
 - **AI-generated courses** — multi-chapter lessons with objectives, examples, exercises, and key points
 - **Five-stage pipeline** — Intake → Atlas → Syllabus → Author → Verify produces a thorough curriculum, not just a summary
+- **Summary-first learning** — concise bullets come before deeper explanations so chapters are easier to study
 - **Mermaid diagrams** — auto-generated when a concept is spatial or relational
 - **Context-aware AI tutor** — chat panel knows the entire course and which chapter you're reading
-- **Course editor** — edit any chapter, apply changes across the whole course, attach reference files
+- **Course editor** — edit chapters and rename courses as your library grows
+- **Per-course AI selection** — choose provider, model, and reasoning effort before each course generation
 - **Import / Export** — share courses as `.teachme` files
 - **Multiple AI providers** — use a local CLI (no API key) or a remote API key
 - **Fully local** — SQLite database, no cloud account needed
@@ -28,13 +30,12 @@ Generate complete, structured courses on any topic — with diagrams, runnable c
 git clone https://github.com/tppoom/teachme.git
 cd teachme
 npm install
-cp .env.local.example .env.local
-npx prisma generate
-npx prisma db push
-npm run dev
+npm run app
 ```
 
-Open [http://localhost:3000](http://localhost:3000), go to **Settings**, and configure an AI provider. You cannot generate courses until a provider is set up.
+Open [http://localhost:3000](http://localhost:3000), open **Settings** from the dashboard, and configure an AI provider. `npm run app` initializes Prisma/SQLite and starts the local Next.js app.
+
+`.env.local` is optional. Use it if you want to set `DATABASE_URL` or API keys manually; otherwise TeachMe defaults to a local `teachme.db` SQLite file and lets you enter API keys in Settings.
 
 ---
 
@@ -42,19 +43,19 @@ Open [http://localhost:3000](http://localhost:3000), go to **Settings**, and con
 
 TeachMe supports six providers. **You only need one.** Local CLI providers are free (no API key needed) and the easiest way to get started.
 
-### Option A — Local CLI (recommended, free, no API key)
+### Option A — Local CLI (free, no API key)
 
-#### Gemini CLI ⭐ Recommended default
+#### Gemini CLI
 
 Free with a Google account.
 
 ```bash
-npm install -g @google/gemini-cli
-gemini          # first run: opens browser for Google login
-gemini --version
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+agy             # first run: opens browser for Google login
+agy --help
 ```
 
-Docs: https://github.com/google-gemini/gemini-cli
+Docs: https://antigravity.google/cli
 
 ---
 
@@ -82,6 +83,14 @@ codex           # first run: opens browser for OpenAI login
 codex --version
 ```
 
+TeachMe runs Codex CLI in an isolated fast mode for course generation. Defaults:
+
+```env
+TEACHME_CODEX_MODEL=gpt-5.4-mini
+TEACHME_CODEX_REASONING=low
+TEACHME_CODEX_TIMEOUT_MS=900000
+```
+
 Docs: https://github.com/openai/codex
 
 ---
@@ -102,14 +111,14 @@ Keys are stored **encrypted (AES-256-GCM)** in the local SQLite database and nev
 
 ## Settings Page
 
-The **Settings** page (top nav → Settings) shows:
+The **Settings** page (dashboard → Settings) shows:
 
 - Which local CLIs are installed on your machine (green "Installed" / yellow "Not installed")
 - A "How to install" guide for any CLI that is missing
 - Whether API keys are saved for each remote provider
 - A warning banner if no usable provider is selected
 
-You can only select a provider that is ready to use. API providers require a key before they can be selected.
+You can only select a provider that is ready to use. API providers require a key before they can be selected. The selected provider becomes the default on the New Course page, but each course can override the provider, model, and effort before generation.
 
 ---
 
@@ -125,6 +134,11 @@ DATABASE_URL=file:./teachme.db
 ANTHROPIC_API_KEY=sk-ant-...
 OPENAI_API_KEY=sk-...
 GEMINI_API_KEY=AIza...
+
+# Optional — tune Codex CLI provider speed/quality
+TEACHME_CODEX_MODEL=gpt-5.4-mini
+TEACHME_CODEX_REASONING=low
+TEACHME_CODEX_TIMEOUT_MS=900000
 ```
 
 All variables are optional if you use a local CLI provider.
@@ -151,7 +165,8 @@ The database file (`teachme.db`) is created automatically on first run and is ex
 ## Development
 
 ```bash
-npm run dev      # start dev server (http://localhost:3000)
+npm run app      # initialize SQLite/Prisma and start app (http://localhost:3000)
+npm run dev      # start Next dev server only
 npm run build    # production build
 npm run lint     # ESLint
 npm test         # Vitest
@@ -225,7 +240,6 @@ Each stage sees the output of the previous one, producing a coherent course rath
 | AI SDK | Vercel AI SDK v6 |
 | Diagrams | Mermaid.js |
 | Charts | Chart.js / react-chartjs-2 |
-| Code playgrounds | Sandpack (JS/TS), Piston API (other languages) |
 | File parsing | pdf-parse, mammoth (DOCX), youtube-transcript |
 
 ---

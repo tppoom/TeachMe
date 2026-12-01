@@ -23,6 +23,26 @@ model Lesson {
   updatedAt      DateTime @updatedAt
 }
 
+model GenerationJob {
+  id             String   @id @default(cuid())
+  status         String   @default("pending")
+  title          String
+  topic          String
+  priorKnowledge String?
+  goals          String?
+  provider       String?
+  providerOptions Json?
+  referenceTexts Json?
+  progress       Int      @default(0)
+  stage          String?
+  message        String?
+  events         Json     @default("[]")
+  lessonId       String?
+  error          String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
 model Config {
   key   String @id
   value String

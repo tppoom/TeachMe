@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "app": "npm run db:setup && next dev",
+    "db:setup": "prisma generate && prisma db push",
     "dev": "next dev",
     "build": "next build",
     "start": "next start",

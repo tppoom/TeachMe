@@ -7,6 +7,7 @@ import { CodeBlock } from './CodePlayground'
 import { inline, stripInline } from './inline-md'
 import { labelsFor, type LessonLabels } from './labels'
 import type { LessonSection, LessonExample, Subtopic, Visual } from '@/types/lesson'
+import { QuizBlock } from './QuizBlock'
 
 type Block =
   | { kind: 'heading'; text: string }
@@ -14,6 +15,8 @@ type Block =
   | { kind: 'numbered'; items: string[] }
   | { kind: 'table'; rows: string[][] }
   | { kind: 'para'; text: string }
+  | { kind: 'code'; code: string; language: string }
+  | { kind: 'output'; text: string }
 
 function parseBlocks(text: string): Block[] {
   const lines = text.split('\n')
@@ -22,6 +25,8 @@ function parseBlocks(text: string): Block[] {
   let numberedBuf: string[] = []
   let paraBuf: string[] = []
   let tableBuf: string[][] = []
+  let codeBuf: string[] | null = null
+  let codeLang = ''
 
   function flushBullet() {
     if (bulletBuf.length) { blocks.push({ kind: 'bullet', items: [...bulletBuf] }); bulletBuf = [] }
@@ -41,8 +46,50 @@ function parseBlocks(text: string): Block[] {
     flushBullet(); flushNumbered(); flushPara(); flushTable()
   }
 
-  for (const raw of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]
     const line = raw.trimEnd()
+
+    // Inside a fenced code block — collect lines until closing ```
+    if (codeBuf !== null) {
+      if (/^```\s*$/.test(line.trim())) {
+        blocks.push({ kind: 'code', code: codeBuf.join('\n'), language: codeLang })
+        codeBuf = null
+        codeLang = ''
+      } else {
+        codeBuf.push(raw)
+      }
+      continue
+    }
+
+    // Opening fenced code block: ```language
+    const fenceMatch = line.match(/^```(\w*)/)
+    if (fenceMatch) {
+      flushAll()
+      codeLang = fenceMatch[1] || ''
+      codeBuf = []
+      continue
+    }
+
+    // Output block: ▶ Output: or ▶ Output
+    if (/^▶\s*Output/i.test(line.trim())) {
+      flushAll()
+      // Collect following non-empty lines as output until blank line or next heading/fence
+      const outputLines: string[] = []
+      while (i + 1 < lines.length) {
+        const nextLine = lines[i + 1].trimEnd()
+        if (!nextLine.trim() && outputLines.length > 0) break
+        if (/^```/.test(nextLine) || /^#{1,4}\s/.test(nextLine)) break
+        if (!nextLine.trim() && outputLines.length === 0) { i++; continue }
+        outputLines.push(nextLine)
+        i++
+      }
+      if (outputLines.length > 0) {
+        blocks.push({ kind: 'output', text: outputLines.join('\n') })
+      }
+      continue
+    }
+
     if (!line.trim()) {
       flushAll()
       continue
@@ -71,6 +118,10 @@ function parseBlocks(text: string): Block[] {
     }
     flushBullet(); flushNumbered(); flushTable()
     paraBuf.push(line.trim())
+  }
+  // If code block was never closed, flush it
+  if (codeBuf !== null) {
+    blocks.push({ kind: 'code', code: codeBuf.join('\n'), language: codeLang })
   }
   flushAll()
   return blocks
@@ -161,6 +212,45 @@ function ProseContent({ text }: { text: string; dropcap?: boolean }) {
                   ))}
                 </tbody>
               </table>
+            </div>
+          )
+        }
+        if (block.kind === 'code') {
+          return (
+            <div key={i} className="my-3">
+              <CodeBlock
+                code={block.code}
+                language={block.language}
+              />
+            </div>
+          )
+        }
+        if (block.kind === 'output') {
+          return (
+            <div
+              key={i}
+              className="rounded-[10px] overflow-hidden text-[13px] my-2"
+              style={{
+                background: 'var(--bg-sunken)',
+                border: '1px solid var(--border)',
+              }}
+            >
+              <div
+                className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] flex items-center gap-1.5"
+                style={{
+                  background: 'var(--bg-elev)',
+                  borderBottom: '1px solid var(--border)',
+                  color: 'var(--fg-3)',
+                }}
+              >
+                <span>▶</span> Output
+              </div>
+              <pre
+                className="px-4 py-3 font-mono whitespace-pre-wrap"
+                style={{ color: 'var(--fg-2)' }}
+              >
+                {block.text}
+              </pre>
             </div>
           )
         }
@@ -320,11 +410,13 @@ function SubtopicBlock({
   index,
   isFirst,
   L,
+  language,
 }: {
   subtopic: Subtopic
   index: number
   isFirst: boolean
   L: LessonLabels
+  language?: string
 }) {
   return (
     <section className="space-y-5">
@@ -358,6 +450,14 @@ function SubtopicBlock({
       </div>
 
       {subtopic.content && <ProseContent text={subtopic.content} dropcap={isFirst} />}
+
+      {subtopic.quiz && subtopic.quiz.length > 0 && (
+        <div className="space-y-4">
+          {subtopic.quiz.map((q, i) => (
+            <QuizBlock key={i} question={q} index={i} language={language} />
+          ))}
+        </div>
+      )}
 
       {subtopic.visuals.length > 0 && (
         <div className="space-y-4">
@@ -442,6 +542,7 @@ export function SectionBlock({ section, index, hideTitle, language }: SectionBlo
               index={i}
               isFirst={i === 0}
               L={L}
+              language={language}
             />
           ))}
         </div>

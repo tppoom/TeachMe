@@ -1,31 +1,44 @@
 import { spawn } from 'child_process'
 
-/**
- * Stream text from the Gemini CLI.
- *
- * Gemini CLI has no `--system-prompt` flag — we prepend the system prompt to
- * the user prompt so the model still sees both.
- *
- * Flags:
- *   -p / --prompt          : non-interactive headless mode
- *   --skip-trust           : don't prompt for workspace trust dialog
- *   --output-format text   : emit plain text (no JSON wrapper)
- *   --approval-mode yolo   : auto-approve any tool calls (we don't expect any)
- */
+import type { ProviderOptions } from './provider-catalog'
+
+function promptWithSystem(prompt: string, systemPrompt?: string): string {
+  return systemPrompt ? `[SYSTEM]\n${systemPrompt}\n[/SYSTEM]\n\n${prompt}` : prompt
+}
+
+export function buildGeminiCLIPrintArgs(prompt: string, systemPrompt?: string): string[] {
+  return [
+    '--print',
+    promptWithSystem(prompt, systemPrompt),
+    '--dangerously-skip-permissions',
+  ]
+}
+
 export async function* streamFromGeminiCLI(
   prompt: string,
   systemPrompt?: string,
+  options?: ProviderOptions,
 ): AsyncGenerator<string> {
-  const fullPrompt = systemPrompt ? `${systemPrompt}\n\n${prompt}` : prompt
-
-  const args: string[] = [
-    '-p', fullPrompt,
-    '--skip-trust',
-    '--output-format', 'text',
-    '--approval-mode', 'yolo',
-  ]
-
-  const proc = spawn('gemini', args, { env: process.env })
+  const home = process.env.HOME || ''
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    PATH: home ? `${home}/.local/bin:${process.env.PATH ?? ''}` : process.env.PATH,
+  }
+  if (options?.model) {
+    env.ANTIGRAVITY_MODEL = options.model
+  }
+  if (options?.reasoningEffort) {
+    env.ANTIGRAVITY_REASONING_EFFORT = options.reasoningEffort
+  }
+  const proc = spawn(
+    process.env.TEACHME_GEMINI_BIN || process.env.TEACHME_ANTIGRAVITY_BIN || 'agy',
+    buildGeminiCLIPrintArgs(prompt, systemPrompt),
+    {
+      env: env as NodeJS.ProcessEnv,
+      cwd: '/tmp', // Run in an empty directory to skip expensive workspace indexing
+      stdio: ['ignore', 'pipe', 'pipe'], // Prevent CLI from blocking on stdin
+    }
+  )
 
   let stderr = ''
   proc.stderr?.on('data', (d: Buffer) => { stderr += d.toString() })

@@ -1,34 +1,46 @@
 import { NextResponse } from 'next/server'
 import { execSync } from 'child_process'
 import { db } from '@/lib/db'
-import { hasApiKey, setApiKey, clearApiKey } from '@/lib/ai/provider'
+import { clearApiKey, getActiveProvider, getAllProviderDefaultOptions, getApiKey, setApiKey, setProviderDefaultOptions } from '@/lib/ai/provider'
+import { getDiscoveredProviderCatalog } from '@/lib/ai/model-discovery'
+import { ALL_PROVIDERS, isProviderId, isReasoningEffort, type ProviderOptions } from '@/lib/ai/provider-catalog'
 
 type ApiKeyKind = 'anthropic' | 'openai' | 'gemini'
 
 const VALID_KINDS: readonly ApiKeyKind[] = ['anthropic', 'openai', 'gemini'] as const
 
 function cliInstalled(cmd: string): boolean {
-  try { execSync(`which ${cmd}`, { stdio: 'pipe' }); return true } catch { return false }
+  const path = `${process.env.HOME}/.local/bin:${process.env.PATH ?? ''}`
+  try { execSync(`command -v ${cmd}`, { stdio: 'pipe', env: { ...process.env, PATH: path } }); return true } catch { return false }
 }
 
 export async function GET() {
-  const config = await db.config.findUnique({ where: { key: 'activeProvider' } })
-  const [hasAnthropicKey, hasOpenaiKey, hasGeminiKey] = await Promise.all([
-    hasApiKey('anthropic'),
-    hasApiKey('openai'),
-    hasApiKey('gemini'),
+  const [activeProvider, anthropicKey, openaiKey, geminiKey, providerDefaults] = await Promise.all([
+    getActiveProvider(),
+    getApiKey('anthropic'),
+    getApiKey('openai'),
+    getApiKey('gemini'),
+    getAllProviderDefaultOptions(),
   ])
+  const providerCatalog = await getDiscoveredProviderCatalog({ openai: openaiKey, gemini: geminiKey, anthropic: anthropicKey })
+  const [hasAnthropicKey, hasOpenaiKey, hasGeminiKey] = [
+    !!anthropicKey,
+    !!openaiKey,
+    !!geminiKey,
+  ]
   const cliAvailable = {
     'claude-code': cliInstalled('claude'),
-    'gemini-cli':  cliInstalled('gemini'),
+    'gemini-cli':  cliInstalled('agy'),
     'codex-cli':   cliInstalled('codex'),
   }
   return NextResponse.json({
-    activeProvider: config?.value ?? 'none',
+    activeProvider,
     hasAnthropicKey,
     hasOpenaiKey,
     hasGeminiKey,
     cliAvailable,
+    providerCatalog,
+    providerDefaults,
   })
 }
 
@@ -44,14 +56,19 @@ export async function POST(req: Request) {
     activeProvider?: string
     kind?: string
     value?: string
+    providerDefaults?: ProviderOptions
   }
   if (!body) return NextResponse.json({ error: 'Body required' }, { status: 400 })
 
   if (body.activeProvider) {
+    const activeProvider = body.activeProvider === 'antigravity-cli' ? 'gemini-cli' : body.activeProvider
+    if (!(ALL_PROVIDERS as string[]).includes(activeProvider)) {
+      return NextResponse.json({ error: 'Unknown provider' }, { status: 400 })
+    }
     await db.config.upsert({
       where: { key: 'activeProvider' },
-      update: { value: body.activeProvider },
-      create: { key: 'activeProvider', value: body.activeProvider },
+      update: { value: activeProvider },
+      create: { key: 'activeProvider', value: activeProvider },
     })
   }
 
@@ -62,6 +79,21 @@ export async function POST(req: Request) {
     const trimmed = body.value.trim()
     if (!trimmed) return NextResponse.json({ error: 'Key value is empty' }, { status: 400 })
     await setApiKey(body.kind as ApiKeyKind, trimmed)
+  }
+
+  if (body.providerDefaults) {
+    const provider = body.providerDefaults.provider
+    if (!isProviderId(provider)) {
+      return NextResponse.json({ error: 'Unknown provider defaults target' }, { status: 400 })
+    }
+    const model = typeof body.providerDefaults.model === 'string' ? body.providerDefaults.model.trim() : undefined
+    const reasoningEffort = isReasoningEffort(body.providerDefaults.reasoningEffort)
+      ? body.providerDefaults.reasoningEffort
+      : undefined
+    if (!model && !reasoningEffort) {
+      return NextResponse.json({ error: 'No default model or effort provided' }, { status: 400 })
+    }
+    await setProviderDefaultOptions(provider, { model, reasoningEffort })
   }
 
   return NextResponse.json({ ok: true })

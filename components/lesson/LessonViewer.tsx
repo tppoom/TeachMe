@@ -6,9 +6,9 @@ import { TutorChat } from '@/components/tutor/TutorChat'
 import { EditPanel } from './EditPanel'
 import { labelsFor } from './labels'
 import { stripInline } from './inline-md'
+import { COURSE_PROGRESS_EVENT, courseProgressKey, normalizeStoredProgress } from '@/lib/course-progress'
 import type { LessonRecord, LessonSection } from '@/types/lesson'
 import type { Atlas, Syllabus } from '@/lib/ai/pipeline-types'
-import { useLessonExport } from '@/lib/lesson-export-context'
 
 function ChevronLeft() {
   return (
@@ -66,11 +66,11 @@ function TrashIcon() {
   )
 }
 
-function DownloadIcon() {
+function ExportIcon() {
   return (
     <svg width={12} height={12} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round">
       <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/>
-      <polyline points="7 10 12 15 17 10"/>
+      <polyline points="17 8 12 3 7 8"/>
       <line x1="12" y1="3" x2="12" y2="15"/>
     </svg>
   )
@@ -94,24 +94,27 @@ export function LessonViewer({
   atlas,
   syllabus,
   language = 'English',
+  initialChapter = 1,
 }: {
   lesson: LessonRecord
   atlas: Atlas | null
   syllabus: Syllabus | null
   language?: string
+  initialChapter?: number
 }) {
   const router = useRouter()
-  const { setExportFn } = useLessonExport()
   const [sections, setSections] = useState(lesson.content.sections)
   const L = labelsFor(language)
-  const [activeIndex, setActiveIndex] = useState(0)
+  const [activeIndex, setActiveIndex] = useState(() => Math.min(Math.max(initialChapter - 1, 0), lesson.content.sections.length - 1))
   const [completed, setCompleted] = useState<Set<number>>(new Set())
   const [progress, setProgress] = useState(0)
+  const [progressLoaded, setProgressLoaded] = useState(false)
   const [tutorOpen, setTutorOpen] = useState(true)
   const [tab, setTab] = useState<SidebarTab>('read')
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null)
   const mainRef = useRef<HTMLElement>(null)
   const activeSection = sections[activeIndex]
+  const progressKey = useMemo(() => courseProgressKey(lesson.id), [lesson.id])
 
   async function deleteChapter(index: number) {
     const newSections = sections.filter((_, i) => i !== index)
@@ -146,12 +149,64 @@ export function LessonViewer({
     URL.revokeObjectURL(url)
   }
 
-  // Register the export function in the nav bar context
   useEffect(() => {
-    setExportFn(() => downloadLesson)
-    return () => setExportFn(null)
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sections])
+    const current = { id: lesson.id, title: stripInline(lesson.title), openedAt: Date.now(), chapter: activeIndex + 1 }
+    try {
+      const parsed = JSON.parse(window.localStorage.getItem('teachme:courseTabs') ?? '[]')
+      const existing = Array.isArray(parsed)
+        ? parsed.filter((item): item is { id: string; title: string; openedAt: number; chapter?: number; page?: number } => (
+          item
+          && typeof item.id === 'string'
+          && typeof item.title === 'string'
+          && typeof item.openedAt === 'number'
+        ))
+        : []
+      const alreadyOpen = existing.some(item => item.id === lesson.id)
+      const next = alreadyOpen
+        ? existing.map(item => item.id === lesson.id ? { ...item, title: current.title, chapter: current.chapter } : item)
+        : [...existing, current].slice(-10)
+      window.localStorage.setItem('teachme:courseTabs', JSON.stringify(next))
+      window.dispatchEvent(new Event('teachme:courseTabsChanged'))
+    } catch {
+      window.localStorage.setItem('teachme:courseTabs', JSON.stringify([current]))
+      window.dispatchEvent(new Event('teachme:courseTabsChanged'))
+    }
+  }, [lesson.id, lesson.title, activeIndex])
+
+  useEffect(() => {
+    let cancelled = false
+    window.setTimeout(() => {
+      if (cancelled) return
+      try {
+        const stored = JSON.parse(window.localStorage.getItem(progressKey) ?? 'null')
+        const normalized = normalizeStoredProgress(stored, sections.length)
+        setCompleted(new Set(normalized.completedChapters.map(chapter => chapter - 1)))
+      } catch {
+        setCompleted(new Set())
+      } finally {
+        setProgressLoaded(true)
+      }
+    }, 0)
+    return () => {
+      cancelled = true
+    }
+  }, [progressKey, sections.length])
+
+  const saveLearningProgress = useCallback((nextCompleted: Set<number>, chapterIndex: number) => {
+    if (!progressLoaded) return
+    const completedChapters = Array.from(nextCompleted).map(index => index + 1)
+    const normalized = normalizeStoredProgress({
+      currentChapter: chapterIndex + 1,
+      completedChapters,
+      totalChapters: sections.length,
+    }, sections.length)
+    window.localStorage.setItem(progressKey, JSON.stringify(normalized))
+    window.dispatchEvent(new Event(COURSE_PROGRESS_EVENT))
+  }, [progressKey, progressLoaded, sections.length])
+
+  useEffect(() => {
+    saveLearningProgress(completed, activeIndex)
+  }, [activeIndex, completed, saveLearningProgress])
 
   // Atlas-derived prerequisites for the active chapter (hidden if atlas is missing)
   const activeChapterPrereqs = useMemo<string[]>(() => {
@@ -180,15 +235,19 @@ export function LessonViewer({
     const ratio = max > 0 ? Math.min(1, el.scrollTop / max) : 0
     setProgress(ratio)
     if (el.scrollTop + el.clientHeight >= el.scrollHeight - 80) {
-      setCompleted(prev => new Set(prev).add(activeIndex))
+      setCompleted(prev => {
+        const next = new Set(prev).add(activeIndex)
+        saveLearningProgress(next, activeIndex)
+        return next
+      })
     }
-  }, [activeIndex])
-
-  useEffect(() => { setProgress(0) }, [activeIndex])
+  }, [activeIndex, saveLearningProgress])
 
   function goToSection(i: number) {
     setActiveIndex(i)
+    setProgress(0)
     setTab('read')
+    router.replace(`/course/${lesson.id}?chapter=${i + 1}`, { scroll: false })
     mainRef.current?.scrollTo({ top: 0, behavior: 'instant' })
   }
 
@@ -204,12 +263,21 @@ export function LessonViewer({
         style={{ width: 300, borderRight: '1px solid var(--border)', background: 'var(--bg)' }}
       >
         {/* Course info */}
-        <div className="px-5 pt-6 pb-5 flex-shrink-0" style={{ borderBottom: '1px solid var(--border)' }}>
-          <p className="text-[10px] font-semibold uppercase tracking-[0.12em] mb-2.5" style={{ color: 'var(--fg-4)' }}>
+        <div className="relative px-5 pt-6 pb-5 flex-shrink-0" style={{ borderBottom: '1px solid var(--border)' }}>
+          <button
+            type="button"
+            onClick={downloadLesson}
+            className="absolute right-5 top-5 inline-flex items-center gap-1.5 rounded-[8px] px-3 py-1.5 text-[12px] font-medium"
+            style={{ color: 'var(--fg-3)', background: 'var(--bg-sunken)', border: '1px solid var(--border)' }}
+          >
+            <ExportIcon />
+            Export
+          </button>
+          <p className="text-[10px] font-semibold uppercase tracking-[0.12em] mb-2.5 pr-24" style={{ color: 'var(--fg-4)' }}>
             Course
           </p>
           <p
-            className="text-[15px] font-medium leading-[1.35] mb-4"
+            className="text-[15px] font-medium leading-[1.35] mb-4 pr-24"
             style={{ color: 'var(--fg)', fontFamily: 'var(--font-general-sans, system-ui)' }}
           >
             {stripInline(lesson.title)}
@@ -355,6 +423,7 @@ export function LessonViewer({
         {tab === 'edit' && editingSupported && (
           <div className="flex-1 min-h-0">
             <EditPanel
+              key={activeIndex}
               lessonId={lesson.id}
               sections={sections}
               initialChapterIndex={activeIndex}

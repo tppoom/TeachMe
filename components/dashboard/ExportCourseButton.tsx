@@ -25,6 +25,7 @@ export function ExportCourseButton({ id, title, topic, provider, content }: Prop
     const exportData = {
       format: 'teachme-course',
       version: '1',
+      id,
       exportedAt: new Date().toISOString(),
       title,
       topic,
@@ -44,8 +45,8 @@ export function ExportCourseButton({ id, title, topic, provider, content }: Prop
   return (
     <button
       onClick={handleExport}
-      className="absolute top-3 left-3 z-20 w-7 h-7 rounded-[7px] flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-150"
-      style={{ background: 'rgba(0,0,0,0.45)', color: 'rgba(255,255,255,0.8)', backdropFilter: 'blur(6px)' }}
+      className="w-7 h-7 rounded-[7px] flex items-center justify-center transition-colors duration-150"
+      style={{ background: 'var(--bg-sunken)', color: 'var(--fg-3)', border: '1px solid var(--border)' }}
       title="Export course"
       aria-label="Export course"
     >

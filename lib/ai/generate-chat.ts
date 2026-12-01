@@ -1,6 +1,5 @@
 import { streamText } from 'ai'
 import { getProviderModel } from './provider'
-import { INSTRUCTOR_PERSONA } from './teaching'
 import type { LessonContent } from '@/types/lesson'
 
 interface ChatParams {

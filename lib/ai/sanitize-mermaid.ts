@@ -15,7 +15,6 @@
 
 const NODE_BRACKET_RE = /(\[)([^\[\]]*?)(\])/g
 const PAREN_NODE_RE   = /([A-Za-z_][\w-]*)\(([^()]*?)\)/g  // A(label) → A[label]
-const EDGE_LABEL_RE   = /(\|)([^|]+?)(\|)/g
 
 const MULTILINE_NEWLINE = /\r\n?/g
 
@@ -53,13 +52,6 @@ function sanitizeNodeLabel(open: string, label: string, close: string): string {
   if (!cleaned) return ''
   // Always quote to be safe.
   return `${open}"${cleaned}"${close}`
-}
-
-/** Sanitize an edge `|label|` segment. */
-function sanitizeEdgeLabel(open: string, label: string, close: string): string {
-  const cleaned = sanitizeLabelContent(label)
-  if (!cleaned) return ''   // empty edge label → drop
-  return `${open}${cleaned}${close}`
 }
 
 /**

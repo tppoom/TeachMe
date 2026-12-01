@@ -1,4 +1,5 @@
 import { spawn } from 'child_process'
+import type { ProviderOptions } from './provider-catalog'
 
 /**
  * Stream text from the Claude Code CLI.
@@ -13,6 +14,7 @@ import { spawn } from 'child_process'
 export async function* streamFromCLI(
   prompt: string,
   systemPrompt?: string,
+  options?: ProviderOptions,
 ): AsyncGenerator<string> {
   const args: string[] = [
     '-p', prompt,
@@ -26,6 +28,8 @@ export async function* streamFromCLI(
   if (systemPrompt) {
     args.push('--system-prompt', systemPrompt)
   }
+  if (options?.model?.trim()) args.push('--model', options.model.trim())
+  if (options?.reasoningEffort) args.push('--effort', options.reasoningEffort)
 
   const proc = spawn('claude', args, { env: process.env })
 

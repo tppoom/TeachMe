@@ -22,17 +22,10 @@ export function ThemeProvider({
   initialTheme?: Theme
   children: React.ReactNode
 }) {
-  const [theme, setTheme] = useState<Theme>(initialTheme)
-
-  // Hydrate from client storage if it disagrees with the SSR value
-  useEffect(() => {
-    const stored =
-      readCookieTheme() ??
-      ((localStorage.getItem('theme') as Theme | null) || null)
-    if (stored && stored !== theme) setTheme(stored)
-    // run once on mount
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  const [theme, setTheme] = useState<Theme>(() => {
+    if (typeof window === 'undefined') return initialTheme
+    return readCookieTheme() ?? ((localStorage.getItem('theme') as Theme | null) || initialTheme)
+  })
 
   useEffect(() => {
     const root = document.documentElement

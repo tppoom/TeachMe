@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useMemo } from 'react'
 import { useRouter } from 'next/navigation'
 import type { LessonSection } from '@/types/lesson'
 import { labelsFor, type LessonLabels } from './labels'
@@ -78,11 +78,6 @@ export function EditPanel({ lessonId, sections, initialChapterIndex, language, o
   const [error, setError] = useState<string | null>(null)
   const [doneToast, setDoneToast] = useState(false)
   const router = useRouter()
-
-  // Keep chapter picker in sync with the chapter the learner is currently reading
-  useEffect(() => {
-    setChapterIndex(initialChapterIndex)
-  }, [initialChapterIndex])
 
   const def = ACTIONS[action]
 

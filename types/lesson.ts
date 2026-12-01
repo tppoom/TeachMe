@@ -47,6 +47,16 @@ export interface LessonExample {
   language?: string
 }
 
+export interface LessonQuizQuestion {
+  question: string
+  options: string[]
+  answer: string
+  feedback?: {
+    correct?: string
+    wrong?: string
+  }
+}
+
 export interface LessonExercise {
   prompt: string
   hint: string
@@ -62,6 +72,7 @@ export interface Subtopic {
   examples: LessonExample[]
   commonMistakes: string[]
   visuals: Visual[]
+  quiz?: LessonQuizQuestion[]
 }
 
 export interface LessonSection {

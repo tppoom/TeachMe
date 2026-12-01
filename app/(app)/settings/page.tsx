@@ -1,8 +1,9 @@
 'use client'
 import { useEffect, useState } from 'react'
+import type { ProviderCatalogEntry, ProviderDefaults, ProviderId, ProviderOptions, ReasoningEffort } from '@/lib/ai/provider-catalog'
 
 interface Provider {
-  id: string
+  id: ProviderId
   label: string
   note: string
   badge?: string
@@ -29,16 +30,14 @@ const CLI_PROVIDERS: Provider[] = [
   {
     id: 'gemini-cli',
     label: 'Gemini CLI',
-    note: 'Runs the `gemini` command locally — no API key needed.',
-    badge: 'Recommended',
-    cliCmd: 'gemini',
+    note: 'Runs the `agy` command locally — no API key needed.',
+    cliCmd: 'agy',
     setupSteps: [
-      'Install Node.js 18+ if not already installed.',
-      'Run: npm install -g @google/gemini-cli',
-      'Authenticate: gemini (follow the Google login on first run)',
-      'Verify: gemini --version',
+      'Run: curl -fsSL https://antigravity.google/cli/install.sh | bash',
+      'Authenticate: agy (follow the Google login on first run)',
+      'Verify: agy --help',
     ],
-    docsUrl: 'https://github.com/google-gemini/gemini-cli',
+    docsUrl: 'https://antigravity.google/cli',
   },
   {
     id: 'codex-cli',
@@ -69,6 +68,8 @@ interface Status {
   hasOpenaiKey: boolean
   hasGeminiKey: boolean
   cliAvailable: Record<string, boolean>
+  providerCatalog: Record<ProviderId, ProviderCatalogEntry>
+  providerDefaults: ProviderDefaults
 }
 
 function ChevronDown() {
@@ -87,6 +88,15 @@ function ExternalLinkIcon() {
   )
 }
 
+function GroupHeader({ label, hint }: { label: string; hint: string }) {
+  return (
+    <div className="px-4 pt-1 pb-1.5 flex items-baseline gap-2">
+      <p className="text-[10px] font-semibold uppercase tracking-[0.12em]" style={{ color: 'var(--fg-3)' }}>{label}</p>
+      <p className="text-[11px]" style={{ color: 'var(--fg-4)' }}>{hint}</p>
+    </div>
+  )
+}
+
 export default function SettingsPage() {
   const [status, setStatus] = useState<Status | null>(null)
   const [keyInputs, setKeyInputs] = useState<Record<string, string>>({})
@@ -99,7 +109,12 @@ export default function SettingsPage() {
     setStatus(d)
   }
 
-  useEffect(() => { refresh() }, [])
+  useEffect(() => {
+    fetch('/api/settings')
+      .then(r => r.json())
+      .then(d => setStatus(d))
+      .catch(() => setStatus(null))
+  }, [])
 
   async function handleSetProvider(id: string, disabled: boolean) {
     if (disabled) return
@@ -108,6 +123,24 @@ export default function SettingsPage() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ activeProvider: id }),
+    })
+  }
+
+  async function saveProviderDefaults(provider: ProviderId, patch: ProviderOptions) {
+    if (!status) return
+    const nextDefaults = {
+      ...status.providerDefaults,
+      [provider]: {
+        ...(status.providerDefaults?.[provider] ?? { provider }),
+        provider,
+        ...patch,
+      },
+    }
+    setStatus({ ...status, providerDefaults: nextDefaults })
+    await fetch('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ providerDefaults: { provider, ...patch } }),
     })
   }
 
@@ -146,6 +179,10 @@ export default function SettingsPage() {
     return hasKey(p)
   }
 
+  function providerById(id: string): Provider | null {
+    return [...CLI_PROVIDERS, ...API_PROVIDERS].find(p => p.id === id) ?? null
+  }
+
   function ProviderRow({ p, disabled }: { p: Provider; disabled: boolean }) {
     const active = status?.activeProvider === p.id
     const isCli = CLI_IDS.includes(p.id)
@@ -155,6 +192,12 @@ export default function SettingsPage() {
     const visible = !!keyVisible[kind]
     const busy = busyKey === kind
     const showSetup = openSetup === p.id
+    const catalog = status?.providerCatalog?.[p.id]
+    const defaults = status?.providerDefaults?.[p.id]
+    const defaultModel = defaults?.model ?? catalog?.defaultModel ?? catalog?.models?.[0] ?? ''
+    const defaultEffort = defaults?.reasoningEffort ?? catalog?.defaultEffort ?? catalog?.efforts?.[0] ?? ''
+    const modelChoices = catalog?.models ?? []
+    const effortChoices = catalog?.efforts ?? []
 
     return (
       <div className="space-y-2">
@@ -213,6 +256,53 @@ export default function SettingsPage() {
             </span>
           )}
         </div>
+
+        {active && !disabled && catalog && catalog.kind !== 'none' && (
+          <div
+            className="ml-9 mr-1 grid gap-3 rounded-[10px] px-3 py-3 md:grid-cols-[1fr_150px]"
+            style={{ background: 'var(--bg-sunken)', border: '1px solid var(--border)' }}
+            onClick={e => e.stopPropagation()}
+          >
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <span className="text-[11px] font-semibold uppercase tracking-[0.08em]" style={{ color: 'var(--fg-4)' }}>
+                  Default model
+                </span>
+                <span className="text-[11px]" style={{ color: catalog.modelSource === 'auto' ? 'var(--success)' : 'var(--fg-4)' }}>
+                  {catalog.modelSourceLabel ?? 'Built-in fallback list'}
+                </span>
+              </div>
+              <select
+                value={defaultModel}
+                onChange={e => saveProviderDefaults(p.id, { model: e.target.value })}
+                disabled={modelChoices.length === 0}
+                className="w-full h-10 px-3 rounded-[8px] text-[13px]"
+                style={{ background: 'var(--bg-elev)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+              >
+                {modelChoices.length > 0
+                  ? modelChoices.map(model => <option key={model} value={model}>{model}</option>)
+                  : <option value="">Auto</option>}
+              </select>
+            </div>
+
+            <div>
+              <span className="block text-[11px] font-semibold uppercase tracking-[0.08em] mb-1.5" style={{ color: 'var(--fg-4)' }}>
+                Effort
+              </span>
+              <select
+                value={defaultEffort}
+                onChange={e => saveProviderDefaults(p.id, { reasoningEffort: e.target.value as ReasoningEffort })}
+                disabled={effortChoices.length === 0}
+                className="w-full h-10 px-3 rounded-[8px] text-[13px]"
+                style={{ background: 'var(--bg-elev)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+              >
+                {effortChoices.length > 0
+                  ? effortChoices.map(effort => <option key={effort} value={effort}>{effort}</option>)
+                  : <option value="">Auto</option>}
+              </select>
+            </div>
+          </div>
+        )}
 
         {/* CLI setup instructions */}
         {isCli && installed === false && (
@@ -311,18 +401,10 @@ export default function SettingsPage() {
     )
   }
 
-  function GroupHeader({ label, hint }: { label: string; hint: string }) {
-    return (
-      <div className="px-4 pt-1 pb-1.5 flex items-baseline gap-2">
-        <p className="text-[10px] font-semibold uppercase tracking-[0.12em]" style={{ color: 'var(--fg-3)' }}>{label}</p>
-        <p className="text-[11px]" style={{ color: 'var(--fg-4)' }}>{hint}</p>
-      </div>
-    )
-  }
-
   const activeProvider = status?.activeProvider ?? 'none'
   const noProviderSelected = !status || activeProvider === 'none'
-  const activeIsUsable = status ? isUsable({ id: activeProvider } as Provider) : false
+  const activeProviderConfig = providerById(activeProvider)
+  const activeIsUsable = status ? activeProvider === 'none' || (activeProviderConfig ? isUsable(activeProviderConfig) : false) : false
 
   return (
     <div className="px-8 py-10 mx-auto" style={{ maxWidth: 680 }}>

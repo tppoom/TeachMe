@@ -1,8 +1,11 @@
 import Link from 'next/link'
 import { db } from '@/lib/db'
 import { DeleteCourseButton } from '@/components/dashboard/DeleteCourseButton'
+import { DeleteJobButton } from '@/components/dashboard/DeleteJobButton'
 import { ImportCourseButton } from '@/components/dashboard/ImportCourseButton'
 import { ExportCourseButton } from '@/components/dashboard/ExportCourseButton'
+import { RenameCourseButton } from '@/components/dashboard/RenameCourseButton'
+import { LearningProgressBar } from '@/components/dashboard/LearningProgressBar'
 
 function SparkleIcon() {
   return (
@@ -36,23 +39,6 @@ function ClockIcon() {
   )
 }
 
-const COURSE_GRADIENTS = [
-  'linear-gradient(135deg, #5B5FE5 0%, #8B5FE5 100%)',  // indigo → violet
-  'linear-gradient(135deg, #2E7A53 0%, #5B5FE5 100%)',  // emerald → indigo
-  'linear-gradient(135deg, #2A5DAE 0%, #5B5FE5 100%)',  // blue → indigo
-  'linear-gradient(135deg, #5B5FE5 0%, #2A5DAE 100%)',  // indigo → blue
-  'linear-gradient(135deg, #A07419 0%, #B23535 100%)',  // amber → terra
-  'linear-gradient(135deg, #2E7A53 0%, #A07419 100%)',  // emerald → amber
-  'linear-gradient(135deg, #14171F 0%, #5B5FE5 100%)',  // ink → indigo
-  'linear-gradient(135deg, #B23535 0%, #5B5FE5 100%)',  // terra → indigo
-]
-
-function gradientFor(id: string): string {
-  let hash = 0
-  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) | 0
-  return COURSE_GRADIENTS[Math.abs(hash) % COURSE_GRADIENTS.length]
-}
-
 function relativeDate(d: Date): string {
   const now = Date.now()
   const diff = now - d.getTime()
@@ -68,6 +54,11 @@ export default async function DashboardPage() {
     select: { id: true, title: true, topic: true, provider: true, createdAt: true, content: true },
     orderBy: { createdAt: 'desc' },
   })
+  const jobs = await db.generationJob.findMany({
+    where: { status: { in: ['pending', 'running', 'failed'] } },
+    orderBy: { createdAt: 'desc' },
+  })
+  const totalCards = lessons.length + jobs.length
 
   return (
     <div className="max-w-6xl mx-auto px-8 py-12">
@@ -105,7 +96,7 @@ export default async function DashboardPage() {
         </div>
       </div>
 
-      {lessons.length === 0 ? (
+      {totalCards === 0 ? (
         <div
           className="rounded-[16px] border py-24 text-center dot-grid"
           style={{ borderColor: 'var(--border)', background: 'var(--bg-elev)' }}
@@ -123,7 +114,7 @@ export default async function DashboardPage() {
             No courses yet
           </p>
           <p className="text-[14px] mb-7 max-w-sm mx-auto leading-[1.6]" style={{ color: 'var(--fg-3)' }}>
-            Generate a complete, structured course on any topic — with diagrams, examples, and a tutor that knows what you're reading.
+            Generate a complete, structured course on any topic — with diagrams, examples, and a tutor that knows what you are reading.
           </p>
           <Link
             href="/create"
@@ -135,55 +126,104 @@ export default async function DashboardPage() {
           </Link>
         </div>
       ) : (
-        <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid auto-rows-fr gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          {jobs.map(job => (
+            <div key={job.id} className="group relative h-full">
+              {job.status === 'failed' && (
+                <div className="absolute top-5 right-5 z-10">
+                  <DeleteJobButton id={job.id} />
+                </div>
+              )}
+              <Link
+                href={`/create?job=${job.id}`}
+                className="lesson-card block h-full rounded-[16px] overflow-hidden border"
+                style={{ background: 'var(--bg-elev)', borderColor: job.status === 'failed' ? 'var(--warning)' : 'var(--border)' }}
+              >
+                <div className="p-5 h-full min-h-[230px] flex flex-col">
+                  <div className="flex items-start justify-between gap-3 mb-3">
+                    <div className="min-w-0">
+                      <span
+                        className="text-[10px] font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded"
+                        style={{ background: job.status === 'failed' ? 'var(--warning-soft)' : 'var(--accent-soft)', color: job.status === 'failed' ? 'var(--warning)' : 'var(--accent)' }}
+                      >
+                        {job.status === 'failed' ? 'failed' : 'generating'}
+                      </span>
+                      <p
+                        className="font-medium text-[16px] leading-[1.35] line-clamp-2 mt-3"
+                        style={{ color: 'var(--fg)', fontFamily: 'var(--font-general-sans, system-ui)' }}
+                      >
+                        {job.title}
+                      </p>
+                    </div>
+                  </div>
+                  <p className="text-[13.5px] leading-[1.6] line-clamp-3 flex-1" style={{ color: 'var(--fg-3)' }}>
+                    {job.error || job.message || 'Building your course. You can leave this page and come back.'}
+                  </p>
+                  <div className="mt-4 pt-4" style={{ borderTop: '1px solid var(--border)' }}>
+                    <div className="h-2 rounded-full overflow-hidden" style={{ background: 'var(--bg-sunken)' }}>
+                      <div
+                        className="h-full transition-all duration-500"
+                        style={{ width: `${Math.max(2, Math.min(100, job.progress))}%`, background: job.status === 'failed' ? 'var(--warning)' : 'var(--fg)' }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between mt-2 text-[11.5px]" style={{ color: 'var(--fg-4)' }}>
+                      <span>{Math.round(job.progress)}%</span>
+                      <span>{relativeDate(new Date(job.createdAt))}</span>
+                    </div>
+                  </div>
+                </div>
+              </Link>
+            </div>
+          ))}
           {lessons.map(lesson => {
             const sectionCount = (lesson.content as { sections?: unknown[] })?.sections?.length ?? 0
             const overview = (lesson.content as { overview?: string })?.overview ?? ''
-            const gradient = gradientFor(lesson.id)
             return (
-              <div key={lesson.id} className="group relative">
-                <DeleteCourseButton id={lesson.id} />
-                <ExportCourseButton
-                  id={lesson.id}
-                  title={lesson.title}
-                  topic={lesson.topic}
-                  provider={lesson.provider}
-                  content={lesson.content}
-                />
+              <div key={lesson.id} className="group relative h-full">
+                <div className="absolute top-5 right-5 z-10 flex items-center gap-1.5">
+                  <ExportCourseButton
+                    id={lesson.id}
+                    title={lesson.title}
+                    topic={lesson.topic}
+                    provider={lesson.provider}
+                    content={lesson.content}
+                  />
+                  <RenameCourseButton id={lesson.id} title={lesson.title} />
+                  <DeleteCourseButton id={lesson.id} />
+                </div>
               <Link
-                href={`/lessons/${lesson.id}`}
-                className="lesson-card block rounded-[16px] overflow-hidden border"
+                href={`/course/${lesson.id}?chapter=1`}
+                className="lesson-card block h-full rounded-[16px] overflow-hidden border"
                 style={{
                   background: 'var(--bg-elev)',
                   borderColor: 'var(--border)',
                 }}
               >
-                {/* Cover strip */}
-                <div
-                  className="h-[88px] relative overflow-hidden flex items-end p-4"
-                  style={{ background: gradient }}
-                >
-                  <span
-                    className="text-[10px] font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded"
-                    style={{ background: 'rgba(255,255,255,0.18)', color: 'white', backdropFilter: 'blur(6px)' }}
-                  >
-                    {lesson.provider}
-                  </span>
-                </div>
-
                 {/* Body */}
-                <div className="p-5 pt-4">
-                  <p
-                    className="font-medium text-[16px] leading-[1.35] line-clamp-2 mb-2"
-                    style={{ color: 'var(--fg)', fontFamily: 'var(--font-general-sans, system-ui)' }}
-                  >
-                    {lesson.title}
-                  </p>
+                <div className="p-5 h-full min-h-[230px] flex flex-col">
+                  <div className="flex items-start justify-between gap-3 mb-3">
+                    <div className="min-w-0 pr-24">
+                      <span
+                        className="text-[10px] font-semibold uppercase tracking-[0.12em] px-2 py-0.5 rounded"
+                        style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                      >
+                        {lesson.provider}
+                      </span>
+                      <p
+                        className="font-medium text-[16px] leading-[1.35] line-clamp-2 mt-3"
+                        style={{ color: 'var(--fg)', fontFamily: 'var(--font-general-sans, system-ui)' }}
+                      >
+                        {lesson.title}
+                      </p>
+                    </div>
+                  </div>
                   {overview && (
-                    <p className="text-[13.5px] leading-[1.6] line-clamp-2" style={{ color: 'var(--fg-3)' }}>
+                    <p className="text-[13.5px] leading-[1.6] line-clamp-3 flex-1" style={{ color: 'var(--fg-3)' }}>
                       {overview}
                     </p>
                   )}
+
+                  <LearningProgressBar courseId={lesson.id} totalChapters={sectionCount} />
 
                   {/* Meta row */}
                   <div className="flex items-center justify-between mt-4 pt-4" style={{ borderTop: '1px solid var(--border)' }}>

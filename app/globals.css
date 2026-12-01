@@ -266,6 +266,22 @@ html { scroll-behavior: smooth; }
   background: var(--accent-soft);
 }
 
+.course-tab-strip::-webkit-scrollbar { display: none; }
+.course-tab[data-active="false"]:hover {
+  color: var(--fg) !important;
+  background: color-mix(in srgb, var(--bg-sunken) 72%, transparent) !important;
+  border-color: var(--border) !important;
+}
+.course-tab-close:hover {
+  color: var(--fg) !important;
+  background: var(--bg-sunken);
+}
+.course-tab-new:hover {
+  color: var(--fg) !important;
+  background: var(--bg-sunken) !important;
+  border-color: var(--border) !important;
+}
+
 /* Subtle focus ring for buttons / inputs (accessibility + polish) */
 button:focus-visible,
 a:focus-visible,

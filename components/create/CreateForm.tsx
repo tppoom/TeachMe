@@ -1,8 +1,9 @@
 'use client'
 import { useState, useRef, useCallback, useEffect } from 'react'
-import { useRouter } from 'next/navigation'
+import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import type { PipelineEvent, ChapterSnapshot, ChapterStatus, PipelineStage } from '@/lib/ai/pipeline-types'
+import type { ProviderCatalogEntry, ProviderDefaults, ProviderId, ReasoningEffort } from '@/lib/ai/provider-catalog'
 
 // ─── Icons ───────────────────────────────────────────────────────────────
 
@@ -54,6 +55,31 @@ interface PipelineState {
   corrections?: string[]
 }
 
+interface GenerationJob {
+  id: string
+  topic: string
+  status: 'pending' | 'running' | 'completed' | 'failed' | string
+  progress: number
+  message?: string | null
+  events: unknown
+  lessonId?: string | null
+  error?: string | null
+}
+
+type JobEvent = PipelineEvent | { type: 'lessonId'; id: string } | { type: 'complete' }
+
+interface ProviderStatus {
+  activeProvider: ProviderId
+  cliAvailable: Record<string, boolean>
+  hasAnthropicKey: boolean
+  hasOpenaiKey: boolean
+  hasGeminiKey: boolean
+  providerCatalog: Record<ProviderId, ProviderCatalogEntry>
+  providerDefaults: ProviderDefaults
+}
+
+const PROVIDER_ORDER: ProviderId[] = ['gemini-cli', 'codex-cli', 'claude-code', 'gemini', 'openai', 'anthropic']
+
 const STAGE_LABELS: Record<PipelineStage, string> = {
   intake: 'Understanding',
   atlas: 'Mapping',
@@ -65,41 +91,138 @@ const STAGE_LABELS: Record<PipelineStage, string> = {
 
 const STAGE_ORDER: PipelineStage[] = ['intake', 'atlas', 'syllabus', 'author', 'verify']
 
+function pipelineFromEvents(events: JobEvent[]): PipelineState {
+  let state: PipelineState = { stage: null, stageMessage: '' }
+  for (const evt of events) {
+    switch (evt.type) {
+      case 'stage':
+        state = { ...state, stage: evt.stage, stageMessage: evt.message ?? '' }
+        break
+      case 'atlas':
+        state = { ...state, atlasSummary: evt.summary }
+        break
+      case 'syllabus':
+        state = {
+          ...state,
+          syllabus: {
+            overview: evt.overview,
+            chapters: evt.chapters.map(c => ({ snapshot: c, status: 'pending' as ChapterStatus })),
+          },
+        }
+        break
+      case 'chapter':
+        if (state.syllabus) {
+          state = {
+            ...state,
+            syllabus: {
+              ...state.syllabus,
+              chapters: state.syllabus.chapters.map((row, i) =>
+                i === evt.index ? { ...row, status: evt.status, error: evt.error } : row
+              ),
+            },
+          }
+        }
+        break
+      case 'verify':
+        state = { ...state, corrections: evt.corrections }
+        break
+    }
+  }
+  return state
+}
+
+function jobEvents(value: unknown): JobEvent[] {
+  return Array.isArray(value) ? value.filter((event): event is JobEvent => {
+    return !!event && typeof event === 'object' && typeof (event as { type?: unknown }).type === 'string'
+  }) : []
+}
+
 // ─── Component ───────────────────────────────────────────────────────────
 
 export function CreateForm() {
+  const searchParams = useSearchParams()
+  const initialJobId = searchParams.get('job')
   const [topic, setTopic] = useState('')
   const [goals, setGoals] = useState('')
   const [files, setFiles] = useState<File[]>([])
   const [dragging, setDragging] = useState(false)
   const [topicFocused, setTopicFocused] = useState(false)
   const [goalFocused, setGoalFocused] = useState(false)
-  const [generating, setGenerating] = useState(false)
+  const [generating, setGenerating] = useState(() => !!initialJobId)
   const [pipeline, setPipeline] = useState<PipelineState | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [providerReady, setProviderReady] = useState<boolean | null>(null)
+  const [providerStatus, setProviderStatus] = useState<ProviderStatus | null>(null)
+  const [selectedProvider, setSelectedProvider] = useState<ProviderId>('none')
+  const [selectedModel, setSelectedModel] = useState('')
+  const [selectedEffort, setSelectedEffort] = useState<ReasoningEffort | ''>('')
+  const [jobId, setJobId] = useState<string | null>(() => initialJobId)
+  const [jobProgress, setJobProgress] = useState(0)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const formRef = useRef<HTMLFormElement>(null)
   const router = useRouter()
 
   useEffect(() => {
-    fetch('/api/settings').then(r => r.json()).then((d: {
-      activeProvider: string
-      cliAvailable: Record<string, boolean>
-      hasAnthropicKey: boolean
-      hasOpenaiKey: boolean
-      hasGeminiKey: boolean
-    }) => {
-      const p = d.activeProvider
-      if (!p || p === 'none') { setProviderReady(false); return }
-      const cliIds = ['claude-code', 'gemini-cli', 'codex-cli']
-      if (cliIds.includes(p)) { setProviderReady(d.cliAvailable?.[p] ?? false); return }
-      if (p === 'anthropic') { setProviderReady(d.hasAnthropicKey); return }
-      if (p === 'openai')    { setProviderReady(d.hasOpenaiKey); return }
-      if (p === 'gemini')    { setProviderReady(d.hasGeminiKey); return }
-      setProviderReady(false)
-    }).catch(() => setProviderReady(false))
+    fetch('/api/settings').then(r => r.json()).then((d: ProviderStatus) => {
+      setProviderStatus(d)
+      const initial = d.activeProvider !== 'none' && isProviderUsable(d, d.activeProvider)
+        ? d.activeProvider
+        : PROVIDER_ORDER.find(id => isProviderUsable(d, id)) ?? 'none'
+      applyProviderSelection(d, initial)
+    }).catch(() => setProviderStatus(null))
   }, [])
+
+  function isProviderUsable(status: ProviderStatus | null, id: ProviderId): boolean {
+    if (!status || id === 'none') return false
+    const entry = status.providerCatalog[id]
+    if (entry.kind === 'cli') return status.cliAvailable?.[id] ?? false
+    if (entry.keyKind === 'anthropic') return status.hasAnthropicKey
+    if (entry.keyKind === 'openai') return status.hasOpenaiKey
+    if (entry.keyKind === 'gemini') return status.hasGeminiKey
+    return false
+  }
+
+  function applyProviderSelection(status: ProviderStatus, id: ProviderId) {
+    const entry = status.providerCatalog[id]
+    const defaults = status.providerDefaults?.[id]
+    setSelectedProvider(id)
+    setSelectedModel(defaults?.model ?? entry?.defaultModel ?? entry?.models[0] ?? '')
+    setSelectedEffort(defaults?.reasoningEffort ?? entry?.defaultEffort ?? entry?.efforts?.[0] ?? '')
+  }
+
+  useEffect(() => {
+    if (!jobId || !generating) return
+    let cancelled = false
+
+    async function refreshJob() {
+      try {
+        const res = await fetch(`/api/generation-jobs/${jobId}`, { cache: 'no-store' })
+        if (!res.ok) throw new Error('Generation job not found')
+        const job = await res.json() as GenerationJob
+        if (cancelled) return
+        setTopic(job.topic ?? topic)
+        setJobProgress(job.progress ?? 0)
+        setPipeline(pipelineFromEvents(jobEvents(job.events)))
+        if (job.error) setError(job.error)
+        if (job.status === 'completed' && job.lessonId) {
+          router.push(`/course/${job.lessonId}?chapter=1`)
+        } else if (job.status === 'failed') {
+          setGenerating(false)
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Failed to load generation progress')
+          setGenerating(false)
+        }
+      }
+    }
+
+    refreshJob()
+    const timer = window.setInterval(refreshJob, 1500)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [jobId, generating, router, topic])
 
   const addFiles = useCallback((incoming: File[]) => {
     const MAX = 25 * 1024 * 1024
@@ -128,6 +251,7 @@ export function CreateForm() {
     setGenerating(true)
     setError(null)
     setPipeline({ stage: null, stageMessage: '' })
+    setJobProgress(1)
 
     let referenceTexts: string[] = []
 
@@ -152,7 +276,16 @@ export function CreateForm() {
       res = await fetch('/api/lessons', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topic, goals: goals || undefined, referenceTexts }),
+        body: JSON.stringify({
+          topic,
+          goals: goals || undefined,
+          referenceTexts,
+          providerOptions: {
+            provider: selectedProvider,
+            model: selectedModel || undefined,
+            reasoningEffort: selectedEffort || undefined,
+          },
+        }),
       })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Network error')
@@ -167,71 +300,18 @@ export function CreateForm() {
       return
     }
 
-    // Read NDJSON line-by-line
-    const reader = res.body!.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-    let lessonId: string | null = null
-    let streamError: string | null = null
-
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n')
-      buffer = lines.pop() ?? ''
-      for (const line of lines) {
-        if (!line.trim()) continue
-        let evt: PipelineEvent | { type: 'lessonId'; id: string } | { type: 'complete' }
-        try { evt = JSON.parse(line) } catch { continue }
-        applyEvent(evt as PipelineEvent | { type: 'lessonId'; id: string })
-        if (evt.type === 'lessonId') lessonId = (evt as { type: 'lessonId'; id: string }).id
-        if (evt.type === 'error') streamError = (evt as { type: 'error'; message: string }).message
-      }
-    }
-
-    if (lessonId) {
-      // Pause briefly so the user sees the "verify done" UI before navigating.
-      await new Promise(r => setTimeout(r, 600))
-      router.push(`/lessons/${lessonId}`)
-    } else {
-      setError(streamError ?? 'Generation finished but no course was produced. Try again.')
+    const data = await res.json().catch(() => null) as { jobId?: string } | null
+    if (!data?.jobId) {
+      setError('Generation did not start. Try again.')
       setGenerating(false)
+      return
     }
-  }
-
-  function applyEvent(evt: PipelineEvent | { type: 'lessonId'; id: string }) {
-    setPipeline(prev => {
-      const cur: PipelineState = prev ?? { stage: null, stageMessage: '' }
-      switch (evt.type) {
-        case 'stage':
-          return { ...cur, stage: evt.stage, stageMessage: evt.message ?? '' }
-        case 'atlas':
-          return { ...cur, atlasSummary: evt.summary }
-        case 'syllabus': {
-          const rows: ChapterRow[] = evt.chapters.map(c => ({ snapshot: c, status: 'pending' as ChapterStatus }))
-          return { ...cur, syllabus: { overview: evt.overview, chapters: rows } }
-        }
-        case 'chapter': {
-          if (!cur.syllabus) return cur
-          const chapters = cur.syllabus.chapters.map((row, i) =>
-            i === evt.index ? { ...row, status: evt.status, error: evt.error } : row
-          )
-          return { ...cur, syllabus: { ...cur.syllabus, chapters } }
-        }
-        case 'verify':
-          return { ...cur, corrections: evt.corrections }
-        case 'error':
-          setError(evt.message)
-          return cur
-        default:
-          return cur
-      }
-    })
+    setJobId(data.jobId)
+    router.replace(`/create?job=${data.jobId}`)
   }
 
   if (generating) {
-    return <GenerationTheatre topic={topic} state={pipeline} error={error} onCancel={() => { setGenerating(false); setPipeline(null) }} />
+    return <GenerationTheatre topic={topic} state={pipeline} progress={jobProgress} error={error} onCancel={() => { setGenerating(false); setPipeline(null) }} />
   }
 
   const inputBase: React.CSSProperties = {
@@ -245,12 +325,21 @@ export function CreateForm() {
     fontFamily: 'inherit',
     transition: 'border-color 150ms, box-shadow 150ms',
   }
+  const selectedEntry = providerStatus?.providerCatalog[selectedProvider]
+  const providerReady = isProviderUsable(providerStatus, selectedProvider)
+  const modelChoices = selectedEntry?.models ?? []
+  const effortChoices = selectedEntry?.efforts ?? []
+  const modelSourceLabel = selectedEntry?.modelSourceLabel
+  const providerLabel = selectedEntry?.label ?? 'No provider'
+  const providerSummary = providerReady
+    ? `${providerLabel}${selectedModel ? ` · ${selectedModel}` : ''}${selectedEffort ? ` · ${selectedEffort} effort` : ''}`
+    : 'No provider ready'
 
   return (
     <div style={{ minHeight: 'calc(100vh - 3.5rem)', display: 'flex', flexDirection: 'column' }}>
       <div style={{ flex: 1, maxWidth: 600, width: '100%', margin: '0 auto', padding: '28px 24px 140px' }}>
 
-        {providerReady === false && (
+        {providerStatus && !providerReady && (
           <div
             className="mb-6 px-4 py-3.5 rounded-[12px] flex items-start gap-3"
             style={{ background: 'var(--warning-soft)', border: '1px solid var(--warning)' }}
@@ -261,7 +350,7 @@ export function CreateForm() {
               <p className="text-[12.5px] mt-0.5 leading-[1.5]" style={{ color: 'var(--warning)', opacity: 0.85 }}>
                 Set up an AI provider in{' '}
                 <Link href="/settings" className="underline font-medium">Settings</Link>
-                {' '}before generating a course.
+                {' '}or choose another provider below before generating a course.
               </p>
             </div>
           </div>
@@ -285,7 +374,7 @@ export function CreateForm() {
           What do you want to learn?
         </h1>
         <p className="text-[15px] leading-[1.65] mb-7" style={{ color: 'var(--fg-3)' }}>
-          Give us a topic — add materials if you have them. We'll map the knowledge, design the curriculum, write every chapter, and build the diagrams. You read.
+          Give us a topic — add materials if you have them. We will map the knowledge, design the curriculum, write every chapter, and build the diagrams. You read.
         </p>
 
         <form ref={formRef} id="create-form" onSubmit={handleSubmit} className="space-y-6">
@@ -334,6 +423,85 @@ export function CreateForm() {
               }}
             />
           </div>
+
+          {providerStatus && (
+            <div
+              className="rounded-[12px] p-4"
+              style={{ background: 'var(--bg-elev)', border: '1px solid var(--border)' }}
+            >
+              <div className="flex items-center justify-between gap-3 mb-3">
+                <div>
+                  <label className="block text-[14px] font-medium" style={{ color: 'var(--fg-2)' }}>
+                    AI for this course
+                  </label>
+                  <p className="text-[12px] mt-0.5" style={{ color: providerReady ? 'var(--fg-4)' : 'var(--warning)' }}>
+                    {providerReady ? `${providerSummary}${modelSourceLabel ? ` · ${modelSourceLabel}` : ''}` : 'Choose an installed CLI or configured API key.'}
+                  </p>
+                </div>
+                <Link href="/settings" className="text-[12px] font-medium" style={{ color: 'var(--accent)' }}>
+                  Settings
+                </Link>
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-3">
+                <div>
+                  <span className="block text-[11px] font-semibold uppercase tracking-[0.08em] mb-1.5" style={{ color: 'var(--fg-4)' }}>
+                    Provider
+                  </span>
+                  <select
+                    value={selectedProvider}
+                    onChange={e => applyProviderSelection(providerStatus, e.target.value as ProviderId)}
+                    className="w-full h-10 px-3 rounded-[8px] text-[13px]"
+                    style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                  >
+                    {PROVIDER_ORDER.map(id => {
+                      const entry = providerStatus.providerCatalog[id]
+                      const usable = isProviderUsable(providerStatus, id)
+                      return (
+                        <option key={id} value={id} disabled={!usable}>
+                          {entry.label}{usable ? '' : ' (not ready)'}
+                        </option>
+                      )
+                    })}
+                  </select>
+                </div>
+
+                <div>
+                  <span className="block text-[11px] font-semibold uppercase tracking-[0.08em] mb-1.5" style={{ color: 'var(--fg-4)' }}>
+                    Model
+                  </span>
+                  <select
+                    value={selectedModel}
+                    onChange={e => setSelectedModel(e.target.value)}
+                    className="w-full h-10 px-3 rounded-[8px] text-[13px]"
+                    style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                    disabled={modelChoices.length === 0}
+                  >
+                    {modelChoices.length > 0
+                      ? modelChoices.map(model => <option key={model} value={model}>{model}</option>)
+                      : <option value="">Auto</option>}
+                  </select>
+                </div>
+
+                <div>
+                  <span className="block text-[11px] font-semibold uppercase tracking-[0.08em] mb-1.5" style={{ color: 'var(--fg-4)' }}>
+                    Effort
+                  </span>
+                  <select
+                    value={selectedEffort}
+                    onChange={e => setSelectedEffort(e.target.value as ReasoningEffort)}
+                    className="w-full h-10 px-3 rounded-[8px] text-[13px]"
+                    style={{ background: 'var(--bg)', color: 'var(--fg)', border: '1px solid var(--border)' }}
+                    disabled={effortChoices.length === 0}
+                  >
+                    {effortChoices.length > 0
+                      ? effortChoices.map(effort => <option key={effort} value={effort}>{effort}</option>)
+                      : <option value="">Auto</option>}
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
 
           <div>
             <label className="block text-[14px] font-medium mb-2" style={{ color: 'var(--fg-2)' }}>
@@ -440,20 +608,20 @@ export function CreateForm() {
         }}
       >
         <span className="text-[13px]" style={{ color: 'var(--fg-4)' }}>
-          5 stages · ~3-5 min · powered by your active provider
+          5 stages · ~3-5 min · {providerSummary}
         </span>
         <button
           type="submit"
           form="create-form"
-          disabled={!topic.trim() || providerReady === false}
+          disabled={!topic.trim() || !providerReady}
           style={{
             display: 'inline-flex', alignItems: 'center', gap: 8,
             padding: '10px 22px',
             borderRadius: 10, border: 'none',
             fontSize: 14, fontWeight: 500,
-            background: !topic.trim() ? 'var(--bg-sunken)' : 'var(--fg)',
-            color: !topic.trim() ? 'var(--fg-4)' : 'var(--bg)',
-            cursor: !topic.trim() ? 'not-allowed' : 'pointer',
+            background: !topic.trim() || !providerReady ? 'var(--bg-sunken)' : 'var(--fg)',
+            color: !topic.trim() || !providerReady ? 'var(--fg-4)' : 'var(--bg)',
+            cursor: !topic.trim() || !providerReady ? 'not-allowed' : 'pointer',
             transition: 'all 150ms',
           }}
         >
@@ -469,11 +637,13 @@ export function CreateForm() {
 function GenerationTheatre({
   topic,
   state,
+  progress,
   error,
   onCancel,
 }: {
   topic: string
   state: PipelineState | null
+  progress: number
   error: string | null
   onCancel: () => void
 }) {
@@ -497,6 +667,12 @@ function GenerationTheatre({
         <p className="text-[14px] mb-8" style={{ color: 'var(--fg-3)' }}>
           {state?.stageMessage || 'Starting the pipeline…'}
         </p>
+        <div className="mb-8">
+          <div className="h-2 rounded-full overflow-hidden" style={{ background: 'var(--bg-sunken)', border: '1px solid var(--border)' }}>
+            <div className="h-full transition-all duration-500" style={{ width: `${Math.max(2, Math.min(100, progress))}%`, background: 'var(--fg)' }} />
+          </div>
+          <p className="text-[11px] mt-2" style={{ color: 'var(--fg-4)' }}>{Math.round(progress)}% saved</p>
+        </div>
 
         {/* Stage strip */}
         <div className="flex items-center gap-2 mb-10">

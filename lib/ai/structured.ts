@@ -39,10 +39,16 @@ export function asEnum<T extends string>(v: unknown, allowed: readonly T[], fall
 export function extractJson(raw: string): unknown {
   if (!raw) return null
 
-  // Strip code fences.
-  let s = raw.replace(/^[\s\S]*?```(?:json)?\s*/i, '').replace(/\s*```[\s\S]*$/i, '').trim()
-  // If no fence existed, the regex above would have stripped everything; recover.
-  if (!s) s = raw.trim()
+  // Strip `<thought>` or `<thinking>` blocks case-insensitively.
+  let s = raw.replace(/<thought>[\s\S]*?<\/thought>/gi, '').replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
+  // Strip unclosed thought/thinking tags that start before the first JSON brace
+  s = s.replace(/<thought>[\s\S]*?(?={)/gi, '').replace(/<thinking>[\s\S]*?(?={)/gi, '')
+
+  // Do not strip markdown fences here. Author output may contain fenced code
+  // blocks inside JSON string fields, and removing the first/last fence would
+  // destroy otherwise valid lesson JSON. The scanner below can parse objects
+  // from prose-wrapped or ```json-wrapped responses by starting at the first {.
+  s = s.trim()
 
   // Find outermost balanced { ... } using a simple scanner that tracks string state.
   const start = s.indexOf('{')
@@ -51,33 +57,87 @@ export function extractJson(raw: string): unknown {
   let depth = 0
   let inString = false
   let escape = false
+  let clean = ''
+  const stack: string[] = []
+
   for (let i = start; i < s.length; i++) {
     const ch = s[i]
-    if (escape) { escape = false; continue }
-    if (ch === '\\' && inString) { escape = true; continue }
-    if (ch === '"') { inString = !inString; continue }
-    if (inString) continue
-    if (ch === '{') depth++
-    else if (ch === '}') {
-      depth--
-      if (depth === 0) {
-        const candidate = s.slice(start, i + 1)
-        try { return JSON.parse(candidate) } catch {
-          // Fall through to looser repair attempts below.
-          break
-        }
+    if (escape) {
+      escape = false
+      clean += ch
+      continue
+    }
+    if (ch === '\\' && inString) {
+      escape = true
+      clean += ch
+      continue
+    }
+    if (ch === '"') {
+      inString = !inString
+      clean += ch
+      continue
+    }
+    if (inString) {
+      // Escape literal newlines inside strings
+      if (ch === '\n') {
+        clean += '\\n'
+      } else if (ch === '\r') {
+        clean += '\\r'
+      } else {
+        clean += ch
+      }
+      continue
+    }
+    if (ch === '{') {
+      depth++
+      stack.push('}')
+    } else if (ch === '[') {
+      stack.push(']')
+    } else if (ch === '}') {
+      if (stack[stack.length - 1] === '}') {
+        stack.pop()
+        depth--
+      }
+    } else if (ch === ']') {
+      if (stack[stack.length - 1] === ']') {
+        stack.pop()
+      }
+    }
+    clean += ch
+
+    // If we've closed the outermost object, try parsing what we have
+    if (depth === 0 && clean.endsWith('}')) {
+      try {
+        return JSON.parse(clean)
+      } catch {
+        // Continue scanning / repairing in case of earlier syntax error
       }
     }
   }
 
-  // Repair pass: try removing trailing commas before } or ].
-  const repaired = s
-    .slice(start)
-    .replace(/,\s*([}\]])/g, '$1')
+  // If the string ended but depth > 0 or inString is true, it was truncated!
+  let repaired = clean
+  if (inString) {
+    repaired += '"'
+  }
+  
+  // Clean up trailing commas before closing brackets
+  repaired = repaired.replace(/,\s*([}\]])/g, '$1')
+
+  // Automatically append the closing braces/brackets from our stack
+  while (stack.length > 0) {
+    repaired += stack.pop()
+  }
+
   try {
     return JSON.parse(repaired)
   } catch {
-    return null
+    try {
+      // Try to clean trailing commas one more time on the whole repaired string
+      return JSON.parse(repaired.replace(/,\s*([}\]])/g, '$1'))
+    } catch {
+      return null
+    }
   }
 }
 
@@ -103,7 +163,10 @@ export function parseMarkdownSections(raw: string): Record<string, string | stri
   const out: Record<string, string | string[]> = {}
   if (!raw) return out
 
-  const lines = raw.split('\n')
+  // Strip `<thought>` or `<thinking>` blocks case-insensitively.
+  const cleanRaw = raw.replace(/<thought>[\s\S]*?<\/thought>/gi, '').replace(/<thinking>[\s\S]*?<\/thinking>/gi, '')
+
+  const lines = cleanRaw.split('\n')
   let currentKey: string | null = null
   let buffer: string[] = []
   let listBuffer: string[] = []
